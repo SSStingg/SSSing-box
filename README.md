@@ -1,51 +1,57 @@
+[简体中文](README.zh-CN.md)
+
 # SSSing-box
 
-单页面代理面板：一个页面管全部节点，基于 sing-box 内核，支持 13 种协议。
+SSSing-box is a self-hosted, single-page sing-box proxy panel: manage all your proxy nodes from one page. One-click install, one-click setup, minimal by design — nodes ship with optimal presets (VLESS + Reality + TCP + xtls-rprx-vision and more), so there is nothing to tune by hand. Install it and it just works.
 
-**预设最佳配置，一键安装，一键配置，极简。** 节点默认就是最优档位（VLESS + Reality + TCP + xtls-rprx-vision 等），不用一个个参数调；装完就能用，不用再配。
+Built on the sing-box core, it supports 13 protocols, one-click chain routing (multi-hop proxy chaining), and subscriptions for sing-box clients (Hiddify, sing-box, Karing) and Clash / Mihomo.
 
-## 一键安装
+## One-click install
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/SSStingg/SSSing-box/main/install.sh | bash
 ```
 
-装完直接打印面板地址、账号、密码（自动生成）。
+After installation it prints the panel URL, username and password (auto-generated).
 
-![主页](docs/screenshots/1-home.png)
-![添加节点](docs/screenshots/2-add.png)
-![链式](docs/screenshots/3-chain.png)
-![面板设置](docs/screenshots/4-settings.png)
+![Home](docs/screenshots/1-home.png)
+![Add node](docs/screenshots/2-add.png)
+![Chain routing](docs/screenshots/3-chain.png)
+![Panel settings](docs/screenshots/4-settings.png)
 
-## 支持的协议
+## Chain routing (one-click multi-hop)
 
-VLESS、Hysteria2、VMess、Shadowsocks、SOCKS5、HTTP、Trojan、WireGuard、TUIC、AnyTLS、Naive、Snell、ShadowTLS（含 Reality / WS / H2 / HTTPUpgrade / CF 等搭建方式）。
+One A node (entry) with multiple B nodes (B1 / B2 / B3, plus an optional fallback B), global direct passthrough, and A-node switching. Chain names are included in all three subscription formats. Snell and ShadowTLS can also be B nodes — paste a `shadowtls://` single-line link from another panel straight into the B-node box.
 
-订阅分三种格式：默认链接列表，`?format=singbox` 给 Hiddify / sing-box / Karing 的 JSON，`?format=clash` 给 mihomo 的 YAML；ShadowTLS 也有单行 shadowtls:// 链接（可直接粘贴到另一台面板做 B 节点），WireGuard 仅在 Sing-box JSON 与 Clash YAML 中下发。
+## Supported protocols
 
-## SSH 菜单
+VLESS, Hysteria2, VMess, Shadowsocks, SOCKS5, HTTP, Trojan, WireGuard, TUIC, AnyTLS, Naive, Snell, ShadowTLS (with Reality / WS / H2 / HTTPUpgrade / Cloudflare and other transports).
+
+Subscriptions come in three formats: a plain link list by default, `?format=singbox` for a sing-box JSON (Hiddify / sing-box / Karing), and `?format=clash` for a Mihomo YAML. ShadowTLS also has a single-line `shadowtls://` link (paste it into another panel as a B node). WireGuard is only served in the sing-box JSON and Clash YAML.
+
+## SSH menu
 
 ```bash
 sssingbox
 ```
 
-## 卸载
+## Uninstall
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/SSStingg/SSSing-box/main/install.sh | bash -s uninstall   # 数据目录保留，彻底删除：rm -rf /var/lib/sssingbox
+curl -fsSL https://raw.githubusercontent.com/SSStingg/SSSing-box/main/install.sh | bash -s uninstall   # data directory is kept; to remove everything: rm -rf /var/lib/sssingbox
 ```
 
-本地已有 install.sh 时，`bash install.sh uninstall` 也一样。
+If you already have install.sh locally, `bash install.sh uninstall` works the same.
 
-## 自己编译
+## Build from source
 
 ```bash
 go build -o sssingbox .
 ./sssingbox -data /var/lib/sssingbox -port 18081
 ```
 
-不带版本号编译出来是 dev 版，在线更新会拒绝 dev 版；需要版本号时编译加 `-ldflags "-X sssingbox/internal/version.Version=<标签>"`。
+A build without a version comes out as a dev build, and online updates refuse dev builds. To stamp a version, build with `-ldflags "-X sssingbox/internal/version.Version=<tag>"`.
 
-## 法律声明
+## Legal notice
 
-<small>本项目（SSSing-box）是一个 sing-box 代理管理面板，仅供网络安全学习、研究与测试使用。<br>本项目不提供、不鼓励任何绕过网络审查、规避检测、非法访问受限内容的行为。使用者应当遵守所在国家和地区的法律法规，并自行承担使用本项目的一切责任。<br>根据中国大陆地区相关法律法规，本项目明确禁止中国大陆地区用户部署与使用。如您是中国大陆居民，请勿部署或使用本项目。<br>本项目按“现状”提供，作者不提供任何明示或暗示的担保，不对使用本项目造成的任何后果承担责任。</small>
+<small>SSSing-box is a sing-box proxy management panel, provided for network security learning, research and testing only.<br>This project does not provide or encourage bypassing network censorship, evading detection, or illegally accessing restricted content. Users must comply with the laws and regulations of their country or region, and bear full responsibility for their own use of this project.<br>Under the laws and regulations of mainland China, this project expressly prohibits users in mainland China from deploying or using it. If you are a resident of mainland China, please do not deploy or use this project.<br>This project is provided "as is", without any express or implied warranty. The author assumes no liability for any consequences arising from its use.</small>
