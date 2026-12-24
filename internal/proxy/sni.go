@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"hash/fnv"
 	"math/rand"
 	"net"
 	"strings"
@@ -156,6 +157,17 @@ func RecommendSNIExcluding(excludes ...string) SNICandidate {
 // bing.com / www.bing.com 永不入选（各家脚本用烂了的默认 Host，特征明显）。
 func RandomSnellObfsHost() string {
 	return RecommendSNIExcluding("bing.com", "www.bing.com").Domain
+}
+
+// StableSnellObfsHost：旧 B 节点缺 obfs-host 时按种子确定性选池内 Host，
+// 每次渲染结果一致（不回退 bing.com，也不每次随机抖动配置）。
+func StableSnellObfsHost(seed string) string {
+	if len(SNIList) == 0 {
+		return "www.samsung.com"
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(seed))
+	return SNIList[int(h.Sum32())%len(SNIList)].Domain
 }
 
 // RandomHandshakeHost：ShadowTLS 握手站随机推荐——排除默认站本身

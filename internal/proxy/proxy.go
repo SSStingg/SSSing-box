@@ -15,9 +15,17 @@ import (
 // ---------- small helpers ----------
 
 func randHex(n int) string {
+	if n <= 0 {
+		return ""
+	}
 	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
+	for i := 0; i < 3; i++ {
+		if _, err := rand.Read(b); err == nil {
+			return hex.EncodeToString(b)
+		}
+	}
+	// crypto/rand 连续失败极罕见：宁可 panic 暴露，也不能发全零弱密钥。
+	panic("crypto/rand unavailable")
 }
 
 func newUUID() string {
@@ -187,7 +195,7 @@ func parseVLESS(link string) (*ParsedB, error) {
 	port, _ := strconv.Atoi(u.Port())
 	q := u.Query()
 	uuid := u.User.Username()
-	if uuid == "" || u.Hostname() == "" || port == 0 {
+	if uuid == "" || u.Hostname() == "" || (port < 1 || port > 65535) {
 		return nil, fmt.Errorf("vless 链接缺少 uuid/地址/端口")
 	}
 	user := map[string]interface{}{"id": uuid, "encryption": "none"}
@@ -331,7 +339,7 @@ func parseVMess(link string) (*ParsedB, error) {
 		return nil, err
 	}
 	port := flexInt(v.Port)
-	if v.ID == "" || v.Add == "" || port == 0 {
+	if v.ID == "" || v.Add == "" || (port < 1 || port > 65535) {
 		return nil, fmt.Errorf("vmess 链接缺少 id/地址/端口")
 	}
 	aid := flexInt(v.Aid)
@@ -448,7 +456,7 @@ func parseTrojan(link string) (*ParsedB, error) {
 	if pass == "" {
 		pass = u.User.Username()
 	}
-	if pass == "" || u.Hostname() == "" || port == 0 {
+	if pass == "" || u.Hostname() == "" || (port < 1 || port > 65535) {
 		return nil, fmt.Errorf("trojan 链接缺少密码/地址/端口")
 	}
 	q := u.Query()
@@ -546,7 +554,7 @@ func parseSnell(link string) (*ParsedB, error) {
 	}
 	psk := u.User.Username()
 	port, _ := strconv.Atoi(u.Port())
-	if psk == "" || u.Hostname() == "" || port == 0 {
+	if psk == "" || u.Hostname() == "" || (port < 1 || port > 65535) {
 		return nil, fmt.Errorf("snell 链接缺少密钥/地址/端口")
 	}
 	ver := 5
@@ -568,7 +576,7 @@ func parseSnell(link string) (*ParsedB, error) {
 	if ver == 5 && u.Query().Get("obfs") == "http" {
 		host := u.Query().Get("obfs-host")
 		if host == "" {
-			host = "bing.com"
+			host = StableSnellObfsHost(u.Hostname() + psk)
 		}
 		ob["obfs_mode"] = "http"
 		ob["obfs_host"] = host
@@ -597,7 +605,7 @@ func parseShadowTLS(link string) (*ParsedB, error) {
 	}
 	pw := u.User.Username()
 	port, _ := strconv.Atoi(u.Port())
-	if pw == "" || u.Hostname() == "" || port == 0 {
+	if pw == "" || u.Hostname() == "" || (port < 1 || port > 65535) {
 		return nil, fmt.Errorf("shadowtls 链接缺少密码/地址/端口")
 	}
 	q := u.Query()
@@ -666,7 +674,12 @@ func parseSS(link string) (*ParsedB, error) {
 		hp := parts[1]
 		h, p, err := net.SplitHostPort(hp)
 		if err != nil {
-			return nil, err
+			if idx := strings.LastIndex(hp, ":"); idx > 0 {
+				h = strings.Trim(hp[:idx], "[]")
+				p = hp[idx+1:]
+			} else {
+				return nil, err
+			}
 		}
 		host = h
 		port, _ = strconv.Atoi(p)
@@ -691,12 +704,17 @@ func parseSS(link string) (*ParsedB, error) {
 		method, pass = mp[0], mp[1]
 		h, p, err := net.SplitHostPort(s[at+1:])
 		if err != nil {
-			return nil, err
+			if idx := strings.LastIndex(s[at+1:], ":"); idx > 0 {
+				h = strings.Trim(s[at+1:][:idx], "[]")
+				p = s[at+1:][idx+1:]
+			} else {
+				return nil, err
+			}
 		}
 		host = h
 		port, _ = strconv.Atoi(p)
 	}
-	if method == "" || pass == "" || host == "" || port == 0 {
+	if method == "" || pass == "" || host == "" || port < 1 || port > 65535 {
 		return nil, fmt.Errorf("ss 链接缺少方法/密码/地址/端口")
 	}
 	out := map[string]interface{}{
@@ -718,7 +736,7 @@ func parseSocksHTTP(link, proto string, isTLS bool) (*ParsedB, error) {
 		return nil, err
 	}
 	port, _ := strconv.Atoi(u.Port())
-	if u.Hostname() == "" || port == 0 {
+	if u.Hostname() == "" || (port < 1 || port > 65535) {
 		return nil, fmt.Errorf("%s 链接缺少地址/端口", proto)
 	}
 	server := map[string]interface{}{"address": u.Hostname(), "port": port}
@@ -752,7 +770,7 @@ func parseHy2(link string) (*ParsedB, error) {
 	if pass == "" {
 		pass = u.User.Username()
 	}
-	if pass == "" || u.Hostname() == "" || port == 0 {
+	if pass == "" || u.Hostname() == "" || (port < 1 || port > 65535) {
 		return nil, fmt.Errorf("hysteria2 链接缺少密码/地址/端口")
 	}
 	q := u.Query()

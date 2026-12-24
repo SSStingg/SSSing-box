@@ -1466,3 +1466,43 @@ pre.log {
   padding: 0 20px 32px;
   letter-spacing: 0.01em;
 }
+/* 域名清单展开编辑器 */
+.sg-edit-btn { width: 100%; justify-content: center; padding: 10px; }
+/* 背景不虚化：纯色半透明遮罩，弹窗实底 */
+.domain-editor-overlay { z-index: 200; background: rgba(15, 23, 42, 0.45); backdrop-filter: none; -webkit-backdrop-filter: none; }
+/* 弹窗定高 flex 列：标题/搜索/底部按钮固定，只有编辑区内部滚动，弹窗本身不滚 */
+.domain-editor { max-width: 860px; width: 100%; height: min(88vh, 900px); max-height: 88vh; overflow: hidden; display: flex; flex-direction: column; background: #ffffff; backdrop-filter: none; -webkit-backdrop-filter: none; }
+.domain-editor h4 { flex: none; }
+.de-bar { flex: none; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+.de-bar input { flex: 1; }
+.de-match { color: var(--txt-secondary); font-size: 12.5px; min-width: 44px; text-align: center; }
+.de-body { flex: 1; min-height: 0; display: flex; border: 1px solid rgba(203,213,225,.85); border-radius: var(--r-md); overflow: hidden; background: #fff; }
+.de-gutter { flex: none; width: 52px; min-height: 0; padding: 10px 8px; text-align: right; color: #94a3b8; background: rgba(241,245,249,.8); font-size: 13.5px; line-height: 21px; white-space: pre; overflow: hidden; user-select: none; }
+.de-body textarea { flex: 1; min-width: 0; min-height: 0; border: 0; border-radius: 0; box-shadow: none; height: auto; line-height: 21px; resize: none; overflow-y: auto; }
+.de-body textarea:focus { transform: none; box-shadow: none; }
+.de-foot { flex: none; display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 14px; color: var(--txt-secondary); font-size: 13px; }
+.de-actions { display: flex; gap: 10px; }
+
+.de-hint { flex: none; font-size: 12.5px; color: var(--txt-secondary); margin-bottom: 10px; line-height: 1.5; }
+.de-alpha { flex: none; width: 30px; display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: 4px 0; background: rgba(248,250,252,.9); border-left: 1px solid rgba(226,232,240,.9); }
+.de-alpha-btn { border: 0; background: none; padding: 0; width: 24px; flex: 1; font-size: 11px; font-weight: 600; color: #2563eb; cursor: pointer; border-radius: 6px; }
+.de-alpha-btn:hover { background: rgba(37,99,235,.12); }
+.de-alpha-btn.off { color: #cbd5e1; }
+.de-exact-toggle { flex: none; display: inline-flex; align-items: center; gap: 7px; padding: 8px 12px; border: 1px solid rgba(203,213,225,.9); border-radius: var(--r-md); background: #fff; font-size: 13px; font-weight: 600; cursor: pointer; user-select: none; white-space: nowrap; }
+.de-exact-toggle input { flex: none; width: 17px; height: 17px; margin: 0; accent-color: #2563eb; cursor: pointer; }
+.de-exact-toggle:has(input:checked) { border-color: #2563eb; background: rgba(37,99,235,.08); color: #1d4ed8; }
+#deModeText { font-weight: 600; color: var(--txt-primary, #0f172a); }
+
+.de-alpha.hidden { display: none; }
+
+/* 登录等按钮忙碌转圈：点击立即反馈 */
+.btn-spin {
+  display: inline-block;
+  width: 14px; height: 14px;
+  border: 2px solid rgba(255,255,255,0.35);
+  border-top-color: #ffffff;
+  border-radius: 50%;
+  animation: btn-spin 0.7s linear infinite;
+  flex: none;
+}
+@keyframes btn-spin { to { transform: rotate(360deg); } }

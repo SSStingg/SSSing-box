@@ -30,7 +30,7 @@ async function api(path, method, body, timeoutMs){
   } finally { if (to) clearTimeout(to); }
   let j = {};
   try { j = await r.json(); } catch(e){}
-  if (r.status === 401){ showLogin(); throw new Error('未登录'); }
+  if (r.status === 401){ const msg = j.error || '未登录'; if (msg === '未登录') showLogin(); throw new Error(msg); }
   if (!j.ok) throw new Error(j.error || ('请求失败 ' + r.status));
   return j.data;
 }
@@ -159,12 +159,27 @@ function showApp(){
   if (!POLL) POLL = setInterval(()=>{ if ($('view-status').classList.contains('on')) refreshStatus(); }, 5000);
   if (!PING_POLL) PING_POLL = setInterval(refreshBNodePing, 3000);
 }
+let AUTH_BUSY = false;
+function setAuthBusy(btnId, busy, busyText){
+  const btn = $(btnId);
+  if (!btn) return;
+  if (busy){
+    if (!btn.dataset.label) btn.dataset.label = btn.textContent;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="btn-spin"></span>' + busyText;
+  } else {
+    btn.disabled = false;
+    if (btn.dataset.label) btn.textContent = btn.dataset.label;
+  }
+}
 async function doSetup(){
+  if (AUTH_BUSY) return;
   $('setupErr').textContent = '';
   let u = $('setupUser').value.trim();
   if (!u){ u = randomUsername(); $('setupUser').value = u; }
   const p = $('setupPass').value, p2 = $('setupPass2').value;
-  if (p !== p2){ $('setupErr').textContent = '两次输入的密码不一致'; return; }
+  if (p !== p2){ $('setupErr').textContent = '两次输入的密码不一致'; setAuthBusy('setupBtn', false); return; }
+  AUTH_BUSY = true; setAuthBusy('setupBtn', true, '创建中…');
   try {
     const r = await api('/api/setup', 'POST', { username: u, password: p, password2: p2 });
     if (r && r.panel_path && !window.PANEL_BASE){
@@ -173,24 +188,31 @@ async function doSetup(){
     }
     showApp();
   } catch(e){ $('setupErr').textContent = e.message; }
+  finally { AUTH_BUSY = false; setAuthBusy('setupBtn', false); }
 }
 let LOGIN_TMP = '';
 async function doLogin(){
+  if (AUTH_BUSY) return;
   $('loginErr').textContent = '';
   $('login2faWrap').style.display = 'none';
+  AUTH_BUSY = true; setAuthBusy('loginBtn', true, '登录中…');
   try {
     const r = await api('/api/login', 'POST', { username: $('loginUser').value.trim(), password: $('loginPass').value, remember: $('loginRemember').checked });
     if (r.need_2fa){ LOGIN_TMP = r.tmp; $('login2faWrap').style.display = ''; $('login2fa').focus(); return; }
     showApp();
   } catch(e){ $('loginErr').textContent = e.message; }
+  finally { AUTH_BUSY = false; setAuthBusy('loginBtn', false); }
 }
 async function doLogin2fa(){
+  if (AUTH_BUSY) return;
   $('loginErr').textContent = '';
+  AUTH_BUSY = true; setAuthBusy('login2faBtn', true, '验证中…');
   try {
     await api('/api/login/2fa', 'POST', { tmp: LOGIN_TMP, code: $('login2fa').value.trim() });
     LOGIN_TMP = ''; $('login2fa').value = '';
     showApp();
   } catch(e){ $('loginErr').textContent = e.message; }
+  finally { AUTH_BUSY = false; setAuthBusy('login2faBtn', false); }
 }
 async function doLogout(){
   try { await api('/api/logout', 'POST', {}); } catch(e){}
@@ -1446,8 +1468,298 @@ function renderSplitGroupHTML(bnodeId, listText){
       <select class="sg-bnode" onchange="syncSplitSelects()" style="flex:1">${bnodeOptions(bnodeId || '', false)}</select>
       <button type="button" class="btn ghost sm" onclick="removeSplitGroup(this)">删除此组</button>
     </div>
-    <textarea class="sg-list mono" rows="3" style="min-height:72px" placeholder="一行一个域名或 IP/CIDR（命中则走上方所选 B 节点落地），例如：&#10;openai.com&#10;netflix.com&#10;1.1.1.0/24">${escHtml(listText || '')}</textarea>
+    <textarea class="sg-list mono" hidden>${escHtml(listText || '')}</textarea>
+    <button type="button" class="btn sg-edit-btn" onclick="openDomainEditor(this)">编辑分流清单 · <span class="sg-count">${domainEntryLines(listText || '').length}</span> 条</button>
   </div>`;
+}
+
+// ---------- 域名清单展开编辑器 ----------
+function domainLines(text){
+  return String(text || '').split('\n').map(s => s.trim()).filter(Boolean);
+}
+function domainEntryLines(text){
+  return domainLines(text).filter(l => !l.startsWith('#'));
+}
+function domainCommentLines(text){
+  return domainLines(text).filter(l => l.startsWith('#'));
+}
+// 不自动排序时原样保留顺序、分类注释与中间空行，只去掉首尾空行和行首尾空格
+function preserveDomainText(text){
+  const lines = String(text || '').split('\n').map(s => s.trim());
+  while (lines.length && !lines[0]) lines.shift();
+  while (lines.length && !lines[lines.length - 1]) lines.pop();
+  return lines.join('\n');
+}
+function domainSortKey(s){
+  const bare = s.replace(/^=/, '');
+  const c = bare.charAt(0);
+  // 排序顺序：符号在前，其次数字，最后字母（字母内按字母顺序）；精确标记 = 不参与排序
+  const cat = /[a-zA-Z]/.test(c) ? 2 : /[0-9]/.test(c) ? 1 : 0;
+  return [cat, bare.toLowerCase()];
+}
+function sortDomains(lines){
+  return [...lines].sort((a, b) => {
+    const ka = domainSortKey(a), kb = domainSortKey(b);
+    return ka[0] - kb[0] || (ka[1] < kb[1] ? -1 : ka[1] > kb[1] ? 1 : 0);
+  });
+}
+function dedupSortDomains(lines){
+  const seen = new Set(), out = [], comments = [];
+  for (const line of lines){
+    if (line.startsWith('#')){ if (!comments.includes(line)) comments.push(line); continue; }
+    const k = line.toLowerCase();
+    if (!seen.has(k)){ seen.add(k); out.push(line); }
+  }
+  // 自动排序会打散分类，注释行不丢，统一保留在清单顶部
+  return [...comments, ...sortDomains(out)];
+}
+let DOMAIN_EDITOR_TARGET = null;
+function openDomainEditor(el){
+  const group = el.closest('.split-group');
+  const target = group ? group.querySelector('.sg-list') : null;
+  if (!target) return;
+  DOMAIN_EDITOR_TARGET = target;
+  const autoSortDefault = false; // 默认不自动排序，用户勾选后立即排序去重，保存时也自动排序去重
+  const badge = group.querySelector('.sg-idx');
+  const title = (badge ? badge.textContent : '分流') + ' 域名清单编辑';
+  let ov = $('domainEditorOverlay');
+  if (!ov){
+    ov = document.createElement('div');
+    ov.id = 'domainEditorOverlay';
+    ov.className = 'overlay domain-editor-overlay';
+    document.body.appendChild(ov);
+    ov.addEventListener('click', e => { if (e.target === ov) closeDomainEditor(); });
+  }
+  ov.innerHTML = `<div class="modal wide domain-editor">
+    <h4>${escHtml(title)}</h4>
+    <div class="de-bar">
+      <input id="deSearch" placeholder="搜索域名，回车定位下一处">
+      <span class="de-match" id="deMatch"></span>
+      <label class="de-exact-toggle" title="先点选或选中要改的域名行，再勾选/取消">
+        <input type="checkbox" id="deExactToggle" onchange="domainEditorToggleExact(this)">
+        <span>精确域名模式</span>
+      </label>
+      <label class="de-exact-toggle de-auto-toggle" title="勾选后立即去重排序并显示右侧字母索引，保存时也自动排序；有 # 分类注释时请取消勾选">
+        <input type="checkbox" id="deAutoSort" ${autoSortDefault ? 'checked' : ''} onchange="domainEditorToggleAutoSort(this)">
+        <span>自动排序</span>
+      </label>
+    </div>
+    <div class="de-hint"><span id="deModeText">当前：后缀覆盖模式（未勾选）——域名本身和全部子域名都分流。</span><br>勾选「精确域名模式」后，选中行只匹配域名本身（如 google.com 分流、gemini.google.com 不分流），行首会加 =。先点选一行或选中多行，再勾选/取消，可混用。默认不自动排序，保留原顺序；需要时勾选右上角「自动排序」。<span id=\"deAutoText\"></span></div>
+    <div class="de-body">
+      <div class="de-gutter mono" id="deGutter">1</div>
+      <textarea id="deText" class="mono" spellcheck="false" placeholder="一行一个域名或 IP/CIDR，例如：&#10;openai.com&#10;=google.com（精确）&#10;1.1.1.0/24">${escHtml(autoSortDefault ? sortDomains(domainEntryLines(target.value)).join('\n') : preserveDomainText(target.value))}</textarea>
+      <div class="de-alpha${autoSortDefault ? '' : ' hidden'}" id="deAlpha"></div>
+    </div>
+    <div class="de-foot">
+      <span id="deCount"></span>
+      <span class="de-actions">
+        <button type="button" class="btn ghost" onclick="closeDomainEditor()">取消</button>
+        <button type="button" class="btn" onclick="saveDomainEditor()">保存</button>
+      </span>
+    </div>
+  </div>`;
+  ov.classList.add('on');
+  const ta = $('deText'), gutter = $('deGutter'), search = $('deSearch');
+  const sync = () => {
+    const n = Math.max(1, ta.value.split('\n').length);
+    gutter.textContent = Array.from({length: n}, (_, i) => i + 1).join('\n');
+    gutter.scrollTop = ta.scrollTop;
+    const lines = domainEntryLines(ta.value);
+    const dup = lines.length - new Set(lines.map(s => s.toLowerCase())).size;
+    $('deCount').textContent = '共 ' + lines.length + ' 条' + (dup ? ' · 重复 ' + dup + ' 条' : ' · 无重复');
+    renderAlphaRail();
+    updateDomainEditorExactToggle();
+  };
+  const renderAlphaRail = () => {
+    const rail = $('deAlpha');
+    if (!rail) return;
+    const present = new Set(domainEntryLines(ta.value).map(l => {
+      const c = l.replace(/^=/, '').charAt(0).toUpperCase();
+      return /[A-Z]/.test(c) ? c : '#';
+    }));
+    rail.innerHTML = ['#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].map(ch =>
+      `<button type="button" class="de-alpha-btn${present.has(ch) ? '' : ' off'}" onclick="domainEditorJumpLetter('${ch}')">${ch}</button>`).join('');
+  };
+  ta.addEventListener('input', sync);
+  ta.addEventListener('scroll', () => { gutter.scrollTop = ta.scrollTop; });
+  ta.addEventListener('click', updateDomainEditorExactToggle);
+  ta.addEventListener('keyup', updateDomainEditorExactToggle);
+  ta.addEventListener('select', updateDomainEditorExactToggle);
+  let lastPos = -1;
+  const findNext = () => {
+    const q = search.value.trim().toLowerCase();
+    if (!q){ $('deMatch').textContent = ''; lastPos = -1; return; }
+    const hay = ta.value.toLowerCase();
+    const total = hay.split(q).length - 1;
+    if (!total){ $('deMatch').textContent = '无匹配'; lastPos = -1; return; }
+    let pos = hay.indexOf(q, lastPos + 1);
+    if (pos < 0) pos = hay.indexOf(q);
+    lastPos = pos;
+    const before = hay.slice(0, pos).split(q).length - 1;
+    $('deMatch').textContent = (before + 1) + ' / ' + total;
+    ta.focus();
+    ta.setSelectionRange(pos, pos + q.length);
+    const line = ta.value.slice(0, pos).split('\n').length - 1;
+    ta.scrollTop = Math.max(0, line * 21 - 60);
+    gutter.scrollTop = ta.scrollTop;
+  };
+  search.addEventListener('input', () => { lastPos = -1; });
+  search.addEventListener('keydown', e => { if (e.key === 'Enter'){ e.preventDefault(); findNext(); } });
+  sync();
+  updateDomainEditorAutoSort();
+  search.focus();
+}
+function updateDomainEditorAutoSort(){
+  const box = $('deAutoSort'), rail = $('deAlpha'), text = $('deAutoText');
+  if (!box) return;
+  if (rail) rail.classList.toggle('hidden', !box.checked);
+  if (text) text.textContent = box.checked
+    ? '自动排序已勾选：清单已立即去重排序，保存时也会自动排序，右侧字母索引可快捷查找。'
+    : '自动排序未勾选：保存时不排序、不去重，保留原顺序与 # 分类注释，右侧字母索引已隐藏。';
+}
+function domainEditorToggleAutoSort(box){
+  if (box && box.checked){
+    const ta = $('deText');
+    if (ta){
+      // 勾选即刻去重排序显示，不等保存；注释行保留在顶部（dedupSortDomains 处理）
+      ta.value = dedupSortDomains(domainLines(ta.value)).join('\n');
+      ta.scrollTop = 0;
+      ta.dispatchEvent(new Event('input'));
+    }
+  }
+  updateDomainEditorAutoSort();
+  toast(box && box.checked ? '自动排序已开启：已立即排序，保存时也自动排序' : '自动排序已关闭：保留原顺序与分类注释');
+}
+function domainEditorJumpLetter(ch){
+  const ta = $('deText');
+  if (!ta) return;
+  const lines = ta.value.split('\n');
+  let pos = 0;
+  for (let i = 0; i < lines.length; i++){
+    const t = lines[i].trim().replace(/^=/, '');
+    if (t && !t.startsWith('#')){
+      const c = t.charAt(0).toUpperCase();
+      const key = /[A-Z]/.test(c) ? c : '#';
+      if (key === ch){
+        ta.focus();
+        ta.setSelectionRange(pos, pos + lines[i].length);
+        ta.scrollTop = Math.max(0, i * 21 - 60);
+        const gutter = $('deGutter');
+        if (gutter) gutter.scrollTop = ta.scrollTop;
+        return;
+      }
+    }
+    pos += lines[i].length + 1;
+  }
+  toast('没有 ' + ch + ' 开头的域名', true);
+}
+function domainEditorSelectedRange(){
+  const ta = $('deText');
+  if (!ta) return null;
+  const lines = ta.value.split('\n');
+  let pos = 0, first = -1, last = -1;
+  lines.forEach((line, i) => {
+    const lineEnd = pos + line.length;
+    if (lineEnd >= ta.selectionStart && pos <= ta.selectionEnd){ if (first < 0) first = i; last = i; }
+    pos = lineEnd + 1;
+  });
+  return first < 0 ? null : {ta, lines, first, last};
+}
+function isIPOrCIDRLine(t){
+  const bare = t.replace(/^=/, '').trim();
+  const slash = bare.lastIndexOf('/');
+  const addr = slash >= 0 ? bare.slice(0, slash) : bare;
+  const prefix = slash >= 0 ? bare.slice(slash + 1) : null;
+  if (prefix !== null && !/^[0-9]+$/.test(prefix)) return false;
+  // IPv4：四段十进制 0-255（abc.def、a1b.c2d 这类全十六进制域名不是 IP）
+  if (/^[0-9.]+$/.test(addr)){
+    const parts = addr.split('.');
+    return parts.length === 4 && parts.every(x => /^[0-9]{1,3}$/.test(x) && Number(x) <= 255)
+      && (prefix === null || Number(prefix) <= 32);
+  }
+  // IPv6：必须含冒号，每组 1-4 位十六进制，空组只允许出现在 :: 里
+  if (addr.includes(':')){
+    if (!/^[0-9a-fA-F:]+$/.test(addr) || (prefix !== null && Number(prefix) > 128)) return false;
+    if ((addr.match(/::/g) || []).length > 1) return false;
+    const groups = addr.split(':');
+    if (groups.some(g => g.length > 4)) return false;
+    if (!addr.includes('::') && groups.length !== 8) return false;
+    return groups.every(g => g === '' || /^[0-9a-fA-F]{1,4}$/.test(g));
+  }
+  return false;
+}
+function updateDomainEditorExactToggle(){
+  const box = $('deExactToggle'), text = $('deModeText');
+  if (!box || !text) return;
+  const sel = domainEditorSelectedRange();
+  const rows = sel ? sel.lines.slice(sel.first, sel.last + 1).map(l => l.trim()).filter(l => l && !l.startsWith('#') && !isIPOrCIDRLine(l)) : [];
+  if (!rows.length){
+    box.checked = false;
+    box.indeterminate = false;
+    text.textContent = '当前：后缀覆盖模式（未勾选）——域名本身和全部子域名都分流。点选一行域名后，这里会显示该行模式。';
+    return;
+  }
+  const exactCount = rows.filter(l => l.startsWith('=')).length;
+  if (exactCount === rows.length){
+    box.checked = true;
+    box.indeterminate = false;
+    text.textContent = '当前：精确域名模式（已勾选）——选中行只匹配域名本身，子域名不分流。';
+  } else if (exactCount === 0){
+    box.checked = false;
+    box.indeterminate = false;
+    text.textContent = '当前：后缀覆盖模式（未勾选）——选中行域名本身和全部子域名都分流。';
+  } else {
+    box.checked = false;
+    box.indeterminate = true;
+    text.textContent = '当前：选中行模式不一致（部分精确、部分后缀覆盖）——勾选则全部改为精确域名模式，取消勾选则全部改为后缀覆盖。';
+  }
+}
+function domainEditorToggleExact(box){
+  const sel = domainEditorSelectedRange();
+  if (!sel){ updateDomainEditorExactToggle(); return; }
+  const wantExact = !!(box && box.checked);
+  let changed = 0;
+  for (let i = sel.first; i <= sel.last; i++){
+    const t = sel.lines[i].trim();
+    if (!t || t.startsWith('#') || isIPOrCIDRLine(t)) continue; // IP/CIDR 本身即精确，不切换
+    const next = wantExact ? (t.startsWith('=') ? t : '=' + t) : t.replace(/^=/, '');
+    if (next !== sel.lines[i]) changed++;
+    sel.lines[i] = next;
+  }
+  if (!changed && !sel.lines.slice(sel.first, sel.last + 1).some(l => { const t = l.trim(); return t && !t.startsWith('#') && !isIPOrCIDRLine(t); })){
+    toast('选中行是 IP/CIDR，本身即精确匹配', true);
+    updateDomainEditorExactToggle();
+    return;
+  }
+  const scrollTop = sel.ta.scrollTop;
+  sel.ta.value = sel.lines.join('\n');
+  // 恢复选中范围，让勾选框状态与选中行保持对应
+  let pos = 0;
+  for (let i = 0; i < sel.first; i++) pos += sel.lines[i].length + 1;
+  let end = pos;
+  for (let i = sel.first; i <= sel.last; i++) end += sel.lines[i].length + (i < sel.last ? 1 : 0);
+  sel.ta.focus();
+  sel.ta.setSelectionRange(pos, end);
+  sel.ta.scrollTop = scrollTop;
+  sel.ta.dispatchEvent(new Event('input'));
+  toast(wantExact ? '已改为精确域名模式：只匹配域名本身' : '已改为后缀覆盖模式：含全部子域名');
+}
+function closeDomainEditor(){
+  const ov = $('domainEditorOverlay');
+  if (ov) ov.classList.remove('on');
+  DOMAIN_EDITOR_TARGET = null;
+}
+function saveDomainEditor(){
+  const ta = $('deText'), target = DOMAIN_EDITOR_TARGET;
+  if (!ta || !target) return;
+  const auto = $('deAutoSort');
+  target.value = auto && auto.checked
+    ? dedupSortDomains(domainLines(ta.value)).join('\n')
+    : preserveDomainText(ta.value);
+  const count = target.closest('.split-group')?.querySelector('.sg-count');
+  if (count) count.textContent = domainEntryLines(target.value).length;
+  closeDomainEditor();
+  toast(auto && auto.checked ? '域名清单已保存并自动排序去重' : '域名清单已保存（保留原顺序与分类注释）');
 }
 
 // 实时同步组号与下拉防重：同一条链式规则中，已被其他分流组或兜底选中的 B 节点自动置灰
@@ -1993,7 +2305,7 @@ async function uploadPanelCert(){
   try {
     const r = await fetch((window.PANEL_BASE || '') + '/api/settings/cert-manual', { method: 'POST', body: fd });
     let j = {}; try { j = await r.json(); } catch(e){}
-    if (r.status === 401){ showLogin(); throw new Error('未登录'); }
+    if (r.status === 401){ const msg = j.error || '未登录'; if (msg === '未登录') showLogin(); throw new Error(msg); }
     if (!j.ok) throw new Error(j.error || ('请求失败 ' + r.status));
     res.textContent = '已添加证书：' + (j.data.cert ? j.data.cert.name : name);
     await loadPanelCerts();
@@ -2031,13 +2343,15 @@ async function applyAcme(){
     pollAcmeStatus();
   } catch(e){ res.textContent = '失败：' + e.message; }
 }
-async function pollAcmeStatus(){
+async function pollAcmeStatus(attempt){
+  attempt = attempt || 0;
+  if (attempt > 150){ const el = $('aCertResult'); if (el) el.textContent = '等待超时，请稍后刷新证书列表确认'; return; }
   const el = $('aCertResult'); if (!el) return;
   try {
     const j = await api('/api/settings/cert-acme-status');
     if (j.running){
       el.textContent = '验证进行中…（' + (j.domains || []).join('、') + '，' + j.method + '）';
-      setTimeout(pollAcmeStatus, 2000);
+      setTimeout(() => pollAcmeStatus(attempt + 1), 2000);
       return;
     }
     if (j.last_err){ el.textContent = '失败：' + j.last_err; }
@@ -2107,7 +2421,10 @@ async function refreshAll(){
   try {
     const st = await api('/api/setup-status');
     if (st.setup_required){ showSetup(); return; }
+    if (st.authed){ showApp(); return; }
+    if (st.authed === false){ showLogin(); return; }
   } catch(e){}
+  // 旧版后端 setup-status 不带 authed 时才退回 /api/me
   try {
     await api('/api/me');
     showApp();

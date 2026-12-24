@@ -92,6 +92,9 @@ func RenderHopScript(rules []HopRule) string {
 	b.WriteString("chain inet " + HopTable + " prerouting { type nat hook prerouting priority dstnat; policy accept; }\n")
 	b.WriteString("chain inet " + HopTable + " output { type nat hook output priority -100; policy accept; }\n")
 	for _, r := range rules {
+		if r.Start < 1 || r.End > 65535 || r.Start >= r.End || r.ToPort < 1 || r.ToPort > 65535 {
+			continue
+		}
 		fmt.Fprintf(&b, "add rule inet %s prerouting ct state new udp dport %d-%d fib daddr type local counter redirect to :%d\n", HopTable, r.Start, r.End, r.ToPort)
 		fmt.Fprintf(&b, "add rule inet %s output ct state new udp dport %d-%d fib daddr type local counter redirect to :%d\n", HopTable, r.Start, r.End, r.ToPort)
 	}

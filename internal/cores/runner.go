@@ -80,7 +80,11 @@ func (s *Supervisor) get(name string) *Runner {
 const logTrimSize = 10 * 1024 * 1024
 const logTrimLines = 2000
 
+var trimLogMu sync.Mutex
+
 func trimLogFile(path string) {
+	trimLogMu.Lock()
+	defer trimLogMu.Unlock()
 	fi, err := os.Stat(path)
 	if err != nil || fi.Size() <= logTrimSize {
 		return

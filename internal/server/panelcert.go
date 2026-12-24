@@ -100,7 +100,7 @@ func (m *panelCertManager) saveCFToken(tok string) error {
 		return nil
 	}
 	_ = os.MkdirAll(m.dir, 0755)
-	return os.WriteFile(m.cfTokenPath(), []byte(tok), 0600)
+	return writeFileAtomic(m.cfTokenPath(), []byte(tok), 0600)
 }
 
 func (m *panelCertManager) cfTokenConfigured() bool { return m.loadCFToken() != "" }
@@ -270,24 +270,40 @@ func sanitizeCertDirName(name string) (string, error) {
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, perm); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func (m *panelCertManager) writeCert(dirName string, fullchainPEM, privkeyPEM []byte, meta panelCertMeta) error {
 	dir := filepath.Join(m.certsDir(), dirName)
+	_, statErr := os.Stat(dir)
+	isNew := os.IsNotExist(statErr)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	if err := writeFileAtomic(filepath.Join(dir, "fullchain.pem"), fullchainPEM, 0644); err != nil {
+	cleanup := func(err error) error {
+		if isNew {
+			_ = os.RemoveAll(dir) // 新建目录写一半失败不留残缺证书
+		}
 		return err
+	}
+	if err := writeFileAtomic(filepath.Join(dir, "fullchain.pem"), fullchainPEM, 0644); err != nil {
+		return cleanup(err)
 	}
 	if err := writeFileAtomic(filepath.Join(dir, "privkey.pem"), privkeyPEM, 0600); err != nil {
-		return err
+		return cleanup(err)
 	}
 	mb, _ := json.Marshal(meta)
-	return writeFileAtomic(filepath.Join(dir, "meta.json"), mb, 0644)
+	if err := writeFileAtomic(filepath.Join(dir, "meta.json"), mb, 0644); err != nil {
+		return cleanup(err)
+	}
+	return nil
 }
 
 func (m *panelCertManager) readMeta(dirName string) (panelCertMeta, bool) {
@@ -647,8 +663,9 @@ func (m *panelCertManager) renewalCheck() {
 // renewalLoop：面板启动时立即检查一次，之后每 6 小时检查一次。
 func (m *panelCertManager) renewalLoop() {
 	m.renewalCheck()
-	for {
-		time.Sleep(6 * time.Hour)
+	ticker := time.NewTicker(6 * time.Hour)
+	defer ticker.Stop()
+	for range ticker.C {
 		m.renewalCheck()
 	}
 }
@@ -696,11 +713,16 @@ func (m *panelCertManager) certNotExpired(dirName string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	_, expiresAt, err := parseLeafCert(chain)
+	block, _ := pem.Decode(chain)
+	if block == nil {
+		return false, errors.New("证书内容无法解析")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
 		return false, err
 	}
-	return expiresAt.After(time.Now()), nil
+	now := time.Now()
+	return !now.Before(cert.NotBefore) && now.Before(cert.NotAfter), nil
 }
 
 // ---------- 设置页接口（全部走 /api/settings/，已登录 + 写锁） ----------
@@ -715,7 +737,8 @@ func (s *Server) handlePanelCerts(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePanelCertManual(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, 9<<20)
+	if err := r.ParseMultipartForm(9 << 20); err != nil {
 		errJSON(w, 400, "表单解析失败: "+err.Error())
 		return
 	}
@@ -726,7 +749,14 @@ func (s *Server) handlePanelCertManual(w http.ResponseWriter, r *http.Request) {
 			return nil, errors.New("请同时上传证书与私钥文件")
 		}
 		defer f.Close()
-		return io.ReadAll(io.LimitReader(f, (4<<20)+1))
+		data, err := io.ReadAll(io.LimitReader(f, (4<<20)+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(data) > 4<<20 {
+			return nil, errors.New("证书或私钥文件过大（单文件限 4MB）")
+		}
+		return data, nil
 	}
 	certPEM, err := readPart("cert")
 	if err != nil {
@@ -1008,7 +1038,7 @@ func (s *Server) Serve(addr string, handler http.Handler) error {
 	served := false // 是否曾经成功监听过一次
 	for {
 		enabled, dirName, certFile, keyFile := s.certs.panelTLSConfig()
-		srv := &http.Server{Addr: addr, Handler: handler}
+		srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
 		s.serveMu.Lock()
 		if s.stopped {
 			s.serveMu.Unlock()

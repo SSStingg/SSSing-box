@@ -897,7 +897,7 @@ func SingBoxBOutbound(protocol, configJSON, tag string) ([]map[string]interface{
 			}
 			if mode == "http" {
 				if host == "" {
-					host = "bing.com"
+					host = StableSnellObfsHost(sbStr(stored, "server") + sbStr(stored, "psk"))
 				}
 				ob["obfs_mode"] = "http"
 				ob["obfs_host"] = host
@@ -1046,6 +1046,7 @@ func ValidateAndNormalizeRoutes(routes []ChainRouteSpec) ([]string, error) {
 	type domainClaim struct {
 		group  int
 		domain string
+		exact  bool
 	}
 	type prefixClaim struct {
 		group int
@@ -1066,31 +1067,71 @@ func ValidateAndNormalizeRoutes(routes []ChainRouteSpec) ([]string, error) {
 		}
 		seenB[r.BNodeID] = gNum
 
-		suffixes, cidrs, err := ParseChainList(r.List)
+		entries, err := parseChainEntries(r.List)
 		if err != nil {
 			return nil, fmt.Errorf("第 %d 组：%w", gNum, err)
 		}
-
-		cleanDomains := make([]string, 0, len(suffixes))
+		// 归一化清单保留原顺序、# 分类注释与中间空行，只去掉重复条目；
+		// 这样编辑器里不勾「自动排序」时，分类排版保存后不会丢。
+		kept := make([]bool, len(entries))
+		for i, e := range entries {
+			if e.kind == "comment" || e.kind == "blank" {
+				kept[i] = true
+			}
+		}
 		seenDomInGroup := map[string]bool{}
-		for _, d := range suffixes {
-			dl := strings.ToLower(d)
-			if seenDomInGroup[dl] {
+		for ei, e := range entries {
+			if e.kind != "domain" {
 				continue
 			}
-			seenDomInGroup[dl] = true
+			d := e.value
+			exact := strings.HasPrefix(d, "=")
+			dl := strings.ToLower(strings.TrimPrefix(d, "="))
+			key := dl
+			if exact {
+				key = "=" + dl
+			}
+			if seenDomInGroup[key] {
+				continue
+			}
+			seenDomInGroup[key] = true
 			for _, prev := range allDomains {
-				if dl == prev.domain || strings.HasSuffix(dl, "."+prev.domain) || strings.HasSuffix(prev.domain, "."+dl) {
-					return nil, fmt.Errorf("分流冲突：第 %d 组的域名 %q 与第 %d 组的 %q 重复或存在子域名包含关系", gNum, d, prev.group, prev.domain)
+				// 覆盖关系：后缀规则覆盖本身及全部子域名；精确规则只覆盖本身。
+				// 两条规则只要覆盖集合相交即冲突（如后缀 google.com 与精确 =mail.google.com、
+				// 精确 =google.com 与后缀 google.com）；精确父 + 后缀子不相交，放行。
+				overlap := false
+				switch {
+				case exact && prev.exact:
+					overlap = dl == prev.domain
+				case exact && !prev.exact:
+					overlap = dl == prev.domain || strings.HasSuffix(dl, "."+prev.domain)
+				case !exact && prev.exact:
+					overlap = prev.domain == dl || strings.HasSuffix(prev.domain, "."+dl)
+				default:
+					overlap = dl == prev.domain || strings.HasSuffix(dl, "."+prev.domain) || strings.HasSuffix(prev.domain, "."+dl)
+				}
+				if overlap {
+					prevDisp := prev.domain
+					if prev.exact {
+						prevDisp = "=" + prevDisp
+					}
+					if prev.group == gNum {
+						return nil, fmt.Errorf("分流冲突：第 %d 组内域名 %q 与 %q 重复或存在子域名包含关系，请只保留一条", gNum, d, prevDisp)
+					}
+					return nil, fmt.Errorf("分流冲突：第 %d 组的域名 %q 与第 %d 组的 %q 重复或存在子域名包含关系", gNum, d, prev.group, prevDisp)
 				}
 			}
-			allDomains = append(allDomains, domainClaim{group: gNum, domain: dl})
-			cleanDomains = append(cleanDomains, dl)
+			allDomains = append(allDomains, domainClaim{group: gNum, domain: dl, exact: exact})
+			entries[ei].value = key
+			kept[ei] = true
 		}
 
-		cleanCIDRs := make([]string, 0, len(cidrs))
 		seenPfxInGroup := map[netip.Prefix]bool{}
-		for _, c := range cidrs {
+		for ei, e := range entries {
+			if e.kind != "cidr" {
+				continue
+			}
+			c := e.value
 			var pfx netip.Prefix
 			if strings.Contains(c, "/") {
 				p, err := netip.ParsePrefix(c)
@@ -1111,16 +1152,57 @@ func ValidateAndNormalizeRoutes(routes []ChainRouteSpec) ([]string, error) {
 			seenPfxInGroup[pfx] = true
 			for _, prev := range allPrefixes {
 				if pfx.Overlaps(prev.pfx) {
+					if prev.group == gNum {
+						return nil, fmt.Errorf("分流冲突：第 %d 组内 IP/网段 %q 与 %q 存在重叠，请只保留一条", gNum, c, prev.raw)
+					}
 					return nil, fmt.Errorf("分流冲突：第 %d 组的 IP/网段 %q 与第 %d 组的 %q 存在重叠", gNum, c, prev.group, prev.raw)
 				}
 			}
 			allPrefixes = append(allPrefixes, prefixClaim{group: gNum, raw: c, pfx: pfx})
-			cleanCIDRs = append(cleanCIDRs, c)
+			kept[ei] = true
 		}
 
-		normalized[i] = strings.Join(append(cleanDomains, cleanCIDRs...), "\n")
+		var outLines []string
+		for ei, e := range entries {
+			if kept[ei] {
+				outLines = append(outLines, e.value)
+			}
+		}
+		// 去掉首尾空行，中间空行保留作分类间隔
+		for len(outLines) > 0 && outLines[0] == "" {
+			outLines = outLines[1:]
+		}
+		for len(outLines) > 0 && outLines[len(outLines)-1] == "" {
+			outLines = outLines[:len(outLines)-1]
+		}
+		normalized[i] = strings.Join(outLines, "\n")
 	}
 	return normalized, nil
+}
+
+// chainDomainRules 把一组清单拆成后缀/精确/IP 三条路由规则（空的不生成）。
+func chainDomainRules(inbound, outbound, list string) []map[string]interface{} {
+	suffixes, exacts, cidrs := splitDomainList(list)
+	var rules []map[string]interface{}
+	if len(suffixes) > 0 {
+		rules = append(rules, map[string]interface{}{
+			"inbound": []string{inbound}, "action": "route", "outbound": outbound,
+			"domain_suffix": suffixes,
+		})
+	}
+	if len(exacts) > 0 {
+		rules = append(rules, map[string]interface{}{
+			"inbound": []string{inbound}, "action": "route", "outbound": outbound,
+			"domain": exacts,
+		})
+	}
+	if len(cidrs) > 0 {
+		rules = append(rules, map[string]interface{}{
+			"inbound": []string{inbound}, "action": "route", "outbound": outbound,
+			"ip_cidr": cidrs,
+		})
+	}
+	return rules
 }
 
 // SingBoxChainRules 生成链式嗅探与分流路由规则。
@@ -1155,23 +1237,7 @@ func SingBoxChainRules(chains []ChainInput) []map[string]interface{} {
 				if rt.OutboundTag == "" {
 					continue
 				}
-				suffixes, cidrs := splitDomainList(rt.List)
-				if len(suffixes) > 0 {
-					rules = append(rules, map[string]interface{}{
-						"inbound":       []string{ch.InboundTag},
-						"action":        "route",
-						"outbound":      rt.OutboundTag,
-						"domain_suffix": suffixes,
-					})
-				}
-				if len(cidrs) > 0 {
-					rules = append(rules, map[string]interface{}{
-						"inbound":  []string{ch.InboundTag},
-						"action":   "route",
-						"outbound": rt.OutboundTag,
-						"ip_cidr":  cidrs,
-					})
-				}
+				rules = append(rules, chainDomainRules(ch.InboundTag, rt.OutboundTag, rt.List)...)
 			}
 			// 多路分流下若额外指定了未命中兜底 B 节点（OutboundTag 非空），追加在该入站规则末尾
 			if ch.OutboundTag != "" {
@@ -1184,47 +1250,74 @@ func SingBoxChainRules(chains []ChainInput) []map[string]interface{} {
 			continue
 		}
 		// 兼容旧版单路调用（Routes 为空时按 List + OutboundTag 生成，不产生兜底 catch-all）
-		suffixes, cidrs := splitDomainList(ch.List)
-		if len(suffixes) > 0 {
-			rules = append(rules, map[string]interface{}{
-				"inbound":       []string{ch.InboundTag},
-				"action":        "route",
-				"outbound":      ch.OutboundTag,
-				"domain_suffix": suffixes,
-			})
-		}
-		if len(cidrs) > 0 {
-			rules = append(rules, map[string]interface{}{
-				"inbound":  []string{ch.InboundTag},
-				"action":   "route",
-				"outbound": ch.OutboundTag,
-				"ip_cidr":  cidrs,
-			})
-		}
+		rules = append(rules, chainDomainRules(ch.InboundTag, ch.OutboundTag, ch.List)...)
 	}
 	return rules
 }
 
 // ParseChainList 解析链式清单：按行切分，去空行/# 注释、去 scheme、
 // 路径、端口、前导 *. 与前导点，校验每行是合法域名或 IP/CIDR。
+// 域名行默认后缀覆盖（本身+全部子域名）；以 = 开头为精确模式，只匹配域名本身，
+// 返回时保留 = 前缀。旧清单无 = 前缀，行为不变。
 func ParseChainList(listText string) (suffixes, cidrs []string, err error) {
+	entries, err := parseChainEntries(listText)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, e := range entries {
+		switch e.kind {
+		case "domain":
+			suffixes = append(suffixes, e.value)
+		case "cidr":
+			cidrs = append(cidrs, e.value)
+		}
+	}
+	return suffixes, cidrs, nil
+}
+
+type chainEntry struct {
+	kind  string // domain / cidr / comment / blank
+	value string
+}
+
+// parseChainEntries 按原顺序解析清单，注释与空行也保留为条目，
+// 供归一化时原样保留分类排版；域名/IP 条目做与 ParseChainList 相同的清理校验。
+func parseChainEntries(listText string) ([]chainEntry, error) {
 	if len(listText) > 256*1024 {
-		return nil, nil, fmt.Errorf("链式清单超过 256KB 上限")
+		return nil, fmt.Errorf("链式清单超过 256KB 上限")
 	}
 	lines := strings.Split(listText, "\n")
 	if len(lines) > 5000 {
-		return nil, nil, fmt.Errorf("链式清单超过 5000 行上限")
+		return nil, fmt.Errorf("链式清单超过 5000 行上限")
 	}
+	var entries []chainEntry
+	count := 0
 	for i, raw := range lines {
 		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
+		if line == "" {
+			entries = append(entries, chainEntry{kind: "blank"})
 			continue
+		}
+		if strings.HasPrefix(line, "#") {
+			entries = append(entries, chainEntry{kind: "comment", value: line})
+			continue
+		}
+		exact := strings.HasPrefix(line, "=")
+		if exact {
+			line = strings.TrimSpace(strings.TrimPrefix(line, "="))
+			if line == "" {
+				return nil, fmt.Errorf("第 %d 行 %q 精确模式后为空", i+1, raw)
+			}
 		}
 		if idx := strings.Index(line, "://"); idx >= 0 {
 			line = line[idx+3:]
 		}
 		if isIPOrCIDR(line) {
-			cidrs = append(cidrs, line)
+			if exact {
+				return nil, fmt.Errorf("第 %d 行 %q 精确模式只适用于域名，IP/CIDR 本身即精确匹配", i+1, raw)
+			}
+			entries = append(entries, chainEntry{kind: "cidr", value: line})
+			count++
 			continue
 		}
 		if idx := strings.IndexAny(line, "/?"); idx >= 0 {
@@ -1234,7 +1327,7 @@ func ParseChainList(listText string) (suffixes, cidrs []string, err error) {
 			if idx := strings.Index(line, "]"); idx >= 0 {
 				rest := line[idx+1:]
 				if rest != "" && !strings.HasPrefix(rest, ":") {
-					return nil, nil, fmt.Errorf("第 %d 行 %q 格式不对", i+1, raw)
+					return nil, fmt.Errorf("第 %d 行 %q 格式不对", i+1, raw)
 				}
 				line = line[1:idx]
 			}
@@ -1244,23 +1337,30 @@ func ParseChainList(listText string) (suffixes, cidrs []string, err error) {
 		line = strings.TrimPrefix(line, "*.")
 		line = strings.TrimPrefix(line, ".")
 		if line == "" {
-			return nil, nil, fmt.Errorf("第 %d 行 %q 清理后为空", i+1, raw)
+			return nil, fmt.Errorf("第 %d 行 %q 清理后为空", i+1, raw)
 		}
 		if isIPOrCIDR(line) {
-			cidrs = append(cidrs, line)
+			if exact {
+				return nil, fmt.Errorf("第 %d 行 %q 精确模式只适用于域名，IP/CIDR 本身即精确匹配", i+1, raw)
+			}
+			entries = append(entries, chainEntry{kind: "cidr", value: line})
+			count++
 			continue
 		}
 		if !validChainDomain(line) {
-			return nil, nil, fmt.Errorf("第 %d 行 %q 不是合法域名", i+1, raw)
+			return nil, fmt.Errorf("第 %d 行 %q 不是合法域名", i+1, raw)
 		}
-		suffixes = append(suffixes, line)
+		if exact {
+			line = "=" + line
+		}
+		entries = append(entries, chainEntry{kind: "domain", value: line})
+		count++
 	}
-	if len(suffixes) == 0 && len(cidrs) == 0 {
-		return nil, nil, fmt.Errorf("链式清单解析后为空（只有空行或注释），不会生成分流规则")
+	if count == 0 {
+		return nil, fmt.Errorf("链式清单解析后为空（只有空行或注释），不会生成分流规则")
 	}
-	return suffixes, cidrs, nil
+	return entries, nil
 }
-
 func validChainDomain(s string) bool {
 	if len(s) == 0 || len(s) > 253 {
 		return false
@@ -1282,9 +1382,16 @@ func validChainDomain(s string) bool {
 	return true
 }
 
-func splitDomainList(listText string) (suffixes, cidrs []string) {
-	suffixes, cidrs, _ = ParseChainList(listText)
-	return suffixes, cidrs
+func splitDomainList(listText string) (suffixes, exacts, cidrs []string) {
+	domains, cidrs, _ := ParseChainList(listText)
+	for _, d := range domains {
+		if strings.HasPrefix(d, "=") {
+			exacts = append(exacts, strings.TrimPrefix(d, "="))
+		} else {
+			suffixes = append(suffixes, d)
+		}
+	}
+	return suffixes, exacts, cidrs
 }
 
 // ---------- 全量配置 ----------

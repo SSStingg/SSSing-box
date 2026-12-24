@@ -33,10 +33,13 @@ type App struct {
 	Dir     string
 
 	ipMu          sync.Mutex
+	ipFetchMu     sync.Mutex
+	ip6FetchMu    sync.Mutex
 	publicIPCache string
 
 	publicIPv6Cache   string
 	publicIPv6Fetched time.Time
+	publicIPFetched   time.Time
 }
 
 func NewApp(st *store.Store, dir string) *App {
@@ -570,37 +573,92 @@ func (a *App) ApplySingBox() error {
 		return fmt.Errorf("sing-box 配置校验失败：%v：%s", err, strings.TrimSpace(string(out)))
 	}
 	prevPath := cfgPath + ".prev"
+	havePrev := false
 	if b, err := os.ReadFile(cfgPath); err == nil {
-		_ = os.WriteFile(prevPath, b, 0600)
+		if err := os.WriteFile(prevPath, b, 0600); err != nil {
+			_ = os.Remove(staging)
+			return fmt.Errorf("备份上一份配置失败，已放弃应用新配置：%w", err)
+		}
+		havePrev = true
+	} else if os.IsNotExist(err) {
+		_ = os.Remove(prevPath) // 无现行配置时清掉更旧残留，防回滚到过期配置
+	} else {
+		_ = os.Remove(staging)
+		return fmt.Errorf("读取现行配置失败，已放弃应用新配置：%w", err)
 	}
 	if err := os.Rename(staging, cfgPath); err != nil {
 		return err
 	}
 	if err := a.Sup.Restart("sing-box", []string{"run", "-c", cfgPath}); err != nil {
-		rollbackSingBox(a, cfgPath, prevPath)
-		return fmt.Errorf("启动 sing-box 失败（已回滚上一份配置）：%w", err)
+		return a.rollbackAfterApplyFailure(cfgPath, prevPath, havePrev,
+			fmt.Errorf("启动 sing-box 失败：%w", err))
 	}
-	alive := false
-	for i := 0; i < 15; i++ {
-		if a.Sup.Status("sing-box").Running {
-			alive = true
-			break
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	if !alive {
-		rollbackSingBox(a, cfgPath, prevPath)
-		return fmt.Errorf("sing-box 重启后未存活（已回滚上一份配置）")
+	// 配置能过 check 不代表内核起得来（端口被占、证书文件缺失等都在
+	// run 阶段才崩）。必须盯住同一个 PID 连续存活满观察窗才算成功：
+	// 以前一见 Running 就放行，刚起就崩的坏配置会被报成应用成功，
+	// 还留在现行配置里被监督器反复拉起崩溃循环。
+	if !waitSingBoxStable(a, singBoxStableWindow) {
+		return a.rollbackAfterApplyFailure(cfgPath, prevPath, havePrev,
+			fmt.Errorf("sing-box 重启后未存活（新配置启动即退出）"))
 	}
 	return nil
 }
 
-func rollbackSingBox(a *App, cfgPath, prevPath string) {
-	if _, err := os.Stat(prevPath); err != nil {
-		return
+// singBoxStableWindow：新配置/回滚配置的存活观察窗。变量便于测试缩短。
+var singBoxStableWindow = 3 * time.Second
+
+// waitSingBoxStable：同一 PID 连续运行满 window 才返回 true。进程中途
+// 退出、或被监督器自动拉起换了 PID，都算不稳定。
+func waitSingBoxStable(a *App, window time.Duration) bool {
+	deadline := time.Now().Add(window)
+	pid := 0
+	for {
+		st := a.Sup.Status("sing-box")
+		if !st.Running || st.PID == 0 {
+			return false
+		}
+		if pid == 0 {
+			pid = st.PID
+		} else if st.PID != pid {
+			return false
+		}
+		if !time.Now().Before(deadline) {
+			return true
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	_ = os.Rename(prevPath, cfgPath)
-	_ = a.Sup.Restart("sing-box", []string{"run", "-c", cfgPath})
+}
+
+// rollbackAfterApplyFailure：新配置应用失败后的统一收尾。三种结局必须
+// 分清并如实报错：①有上一份且回滚后内核稳定=已回滚；②有上一份但
+// 回滚失败（文件恢复不了/内核仍起不来）=明说回滚失败，绝不谎称
+// “无上一份可回滚”；③确实没有上一份=停掉内核防崩溃循环后明说。
+func (a *App) rollbackAfterApplyFailure(cfgPath, prevPath string, havePrev bool, cause error) error {
+	if !havePrev {
+		a.Sup.Stop("sing-box")
+		return fmt.Errorf("%v（无上一份配置可回滚，已停止 sing-box 避免反复崩溃）", cause)
+	}
+	if err := rollbackSingBox(a, cfgPath, prevPath); err != nil {
+		a.Sup.Stop("sing-box")
+		return fmt.Errorf("%v（回滚上一份配置失败：%v；已停止 sing-box，请检查配置与日志）", cause, err)
+	}
+	return fmt.Errorf("%v（已回滚上一份配置，内核运行正常）", cause)
+}
+
+func rollbackSingBox(a *App, cfgPath, prevPath string) error {
+	if _, err := os.Stat(prevPath); err != nil {
+		return fmt.Errorf("上一份配置备份不存在：%w", err)
+	}
+	if err := os.Rename(prevPath, cfgPath); err != nil {
+		return fmt.Errorf("恢复上一份配置文件失败：%w", err)
+	}
+	if err := a.Sup.Restart("sing-box", []string{"run", "-c", cfgPath}); err != nil {
+		return fmt.Errorf("回滚后启动 sing-box 失败：%w", err)
+	}
+	if !waitSingBoxStable(a, singBoxStableWindow) {
+		return fmt.Errorf("回滚后 sing-box 仍未存活")
+	}
+	return nil
 }
 
 func (a *App) stopRetiredCores() {
@@ -636,6 +694,15 @@ func (a *App) PublicIPv6() string {
 	cached := a.publicIPv6Cache
 	a.ipMu.Unlock()
 
+	a.ip6FetchMu.Lock()
+	defer a.ip6FetchMu.Unlock()
+	a.ipMu.Lock()
+	if a.publicIPv6Cache != "" && time.Since(a.publicIPv6Fetched) < time.Hour {
+		ip := a.publicIPv6Cache
+		a.ipMu.Unlock()
+		return ip
+	}
+	a.ipMu.Unlock()
 	if ip := sysinfo.PublicIPv6(); ip != "" {
 		a.ipMu.Lock()
 		a.publicIPv6Cache = ip
@@ -655,6 +722,19 @@ func (a *App) PublicIP() string {
 	}
 	a.ipMu.Unlock()
 
+	a.ipFetchMu.Lock()
+	defer a.ipFetchMu.Unlock()
+	a.ipMu.Lock()
+	if a.publicIPCache != "" {
+		ip := a.publicIPCache
+		a.ipMu.Unlock()
+		return ip
+	}
+	if time.Since(a.publicIPFetched) < time.Minute && !a.publicIPFetched.IsZero() {
+		a.ipMu.Unlock()
+		return ""
+	}
+	a.ipMu.Unlock()
 	if v := a.Store.GetSetting("public_ip"); v != "" {
 		a.ipMu.Lock()
 		a.publicIPCache = v
@@ -662,6 +742,9 @@ func (a *App) PublicIP() string {
 		return v
 	}
 	ip := sysinfo.PublicIPv4()
+	a.ipMu.Lock()
+	a.publicIPFetched = time.Now()
+	a.ipMu.Unlock()
 	if ip != "" {
 		a.ipMu.Lock()
 		a.publicIPCache = ip

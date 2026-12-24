@@ -55,7 +55,10 @@ func applyHopRules(rules []proxy.HopRule) error {
 	// Delete our own table first (error ignored: it does not exist on
 	// the first run). The delete-then-add gap is milliseconds and only
 	// affects NEW flows, which retry or fall back to the base port.
-	exec.Command("nft", "delete", "table", "inet", proxy.HopTable).Run()
+	_ = exec.Command("nft", "delete", "table", "inet", proxy.HopTable).Run()
+	if err := exec.Command("nft", "list", "table", "inet", proxy.HopTable).Run(); err == nil {
+		return fmt.Errorf("旧端口跳跃表删除失败，规则可能残留，请检查 nft 权限")
+	}
 	if len(rules) == 0 {
 		return nil
 	}

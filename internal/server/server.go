@@ -2,7 +2,9 @@ package server
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
@@ -39,38 +41,48 @@ type loginFailState struct {
 
 const (
 	loginMaxFails   = 5
-	loginLockPeriod = 15 * time.Minute
-	loginFailWindow = 15 * time.Minute
+	loginLockPeriod = 60 * time.Minute
+	loginFailWindow = 60 * time.Minute
 	loginMaxEntries = 10000
 )
 
-func (s *Server) loginAllowed(ip string) bool {
+// loginLockRemaining：返回该 IP 还要锁定多久；0 表示未锁定。
+func (s *Server) loginLockRemaining(ip string) time.Duration {
 	if ip == "" {
-		return true
+		return 0
 	}
 	s.loginFailMu.Lock()
 	defer s.loginFailMu.Unlock()
 	st, ok := s.loginFails[ip]
 	if !ok {
-		return true
+		return 0
 	}
 	now := time.Now()
 	if !st.lockedUntil.IsZero() {
 		if now.Before(st.lockedUntil) {
-			return false
+			return time.Until(st.lockedUntil)
 		}
 		delete(s.loginFails, ip)
-		return true
+		return 0
 	}
 	if now.Sub(st.firstFail) > loginFailWindow {
 		delete(s.loginFails, ip)
 	}
-	return true
+	return 0
 }
 
-func (s *Server) loginFailed(ip string) {
+func loginLockedMessage(remaining time.Duration) string {
+	minutes := int((remaining + time.Minute - 1) / time.Minute)
+	if minutes < 1 {
+		minutes = 1
+	}
+	return fmt.Sprintf("登录失败次数过多，已锁定，请 %d 分钟后再试", minutes)
+}
+
+// loginFailed 记录一次失败，返回本次失败后的累计次数。
+func (s *Server) loginFailed(ip string) int {
 	if ip == "" {
-		return
+		return 1
 	}
 	s.loginFailMu.Lock()
 	defer s.loginFailMu.Unlock()
@@ -97,18 +109,27 @@ func (s *Server) loginFailed(ip string) {
 			}
 		}
 		s.loginFails[ip] = &loginFailState{count: 1, firstFail: now}
-		return
+		return 1
 	}
 	if now.Sub(st.firstFail) > loginFailWindow {
 		st.count = 1
 		st.firstFail = now
 		st.lockedUntil = time.Time{}
-		return
+		return 1
 	}
 	st.count++
 	if st.count >= loginMaxFails {
 		st.lockedUntil = now.Add(loginLockPeriod)
 	}
+	return st.count
+}
+
+// loginFailureMessage：把具体错误原因与剩余次数拼成用户能看懂的一句话。
+func loginFailureMessage(reason string, failures int) string {
+	if failures >= loginMaxFails {
+		return fmt.Sprintf("%s，连续输错 %d 次，已锁定 60 分钟，请 60 分钟后再试", reason, loginMaxFails)
+	}
+	return fmt.Sprintf("%s，再输错 %d 次将锁定 60 分钟", reason, loginMaxFails-failures)
 }
 
 func (s *Server) loginSucceeded(ip string) {
@@ -138,15 +159,6 @@ func isBcryptHash(h string) bool {
 	return len(h) == 60 && (strings.HasPrefix(h, "$2a$") || strings.HasPrefix(h, "$2b$") || strings.HasPrefix(h, "$2y$"))
 }
 
-var dummyHash = func() string {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		panic(err)
-	}
-	h, _ := bcrypt.GenerateFromPassword(b, bcrypt.DefaultCost)
-	return string(h)
-}()
-
 type session struct {
 	username string
 	exp      time.Time
@@ -164,6 +176,10 @@ type Server struct {
 	statsErr      string
 	statsMu       sync.Mutex
 	webFS         http.FileSystem
+	webGzipMu     sync.Mutex
+	webGzipCache  map[string][]byte
+	assetVerOnce  sync.Once
+	assetVer      string
 	updMu         sync.Mutex
 	updPhase      string
 	updRunning    int32
@@ -507,6 +523,62 @@ func (s *Server) Routes() http.Handler {
 	return s.panelPathGate(mux)
 }
 
+// gzipBytes：静态文件 gzip 结果缓存（文件随二进制固定，进程内只压一次）。
+func (s *Server) gzipBytes(name string, raw []byte) []byte {
+	s.webGzipMu.Lock()
+	defer s.webGzipMu.Unlock()
+	if s.webGzipCache == nil {
+		s.webGzipCache = map[string][]byte{}
+	}
+	if gz, ok := s.webGzipCache[name]; ok {
+		return gz
+	}
+	var buf bytes.Buffer
+	zw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	if err != nil {
+		return nil
+	}
+	if _, err := zw.Write(raw); err != nil {
+		return nil
+	}
+	if err := zw.Close(); err != nil {
+		return nil
+	}
+	gz := buf.Bytes()
+	s.webGzipCache[name] = gz
+	return gz
+}
+
+func acceptsGzip(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		part = strings.TrimSpace(part)
+		if part == "gzip" || strings.HasPrefix(part, "gzip;") {
+			// gzip;q=0 表示明确不要
+			if strings.Contains(part, "q=0") {
+				return false
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// assetVersion：静态文件引用版本号 = 面板版本 + 前端内容哈希。
+// 同版本号重新构建部署（试用包）内容变了哈希就变，浏览器不会吃 immutable 旧缓存。
+func (s *Server) assetVersion() string {
+	s.assetVerOnce.Do(func() {
+		h := sha256.New()
+		for _, name := range []string{"app.js", "style.css", "favicon.svg"} {
+			if f, err := s.webFS.Open(name); err == nil {
+				io.Copy(h, f)
+				f.Close()
+			}
+		}
+		s.assetVer = version.Version + "-" + hex.EncodeToString(h.Sum(nil)[:4])
+	})
+	return s.assetVer
+}
+
 func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, name string) {
 	if strings.Contains(name, "..") {
 		http.NotFound(w, r)
@@ -523,35 +595,63 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, name string) 
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("X-Frame-Options", "DENY")
-	switch {
-	case strings.HasSuffix(name, ".html"):
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	case strings.HasSuffix(name, ".js"):
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-	case strings.HasSuffix(name, ".css"):
-		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	case strings.HasSuffix(name, ".svg"):
-		w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
-	}
-	if name == "index.html" {
-		b, err := io.ReadAll(f)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
-		b = bytes.ReplaceAll(b, []byte("__PANEL_BASE__"), []byte(s.panelBase()))
-		b = bytes.ReplaceAll(b, []byte("__APP_VERSION__"), []byte(version.Version))
-		w.Write(b)
-		return
-	}
-	rs, ok := f.(io.ReadSeeker)
-	if !ok {
+	raw, err := io.ReadAll(f)
+	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	http.ServeContent(w, r, name, time.Time{}, rs)
+	if name == "index.html" {
+		raw = bytes.ReplaceAll(raw, []byte("__PANEL_BASE__"), []byte(s.panelBase()))
+		raw = bytes.ReplaceAll(raw, []byte("__APP_VERSION__"), []byte(s.assetVersion()))
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	compressible := false
+	switch {
+	case strings.HasSuffix(name, ".html"):
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		compressible = true
+	case strings.HasSuffix(name, ".js"):
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		compressible = true
+	case strings.HasSuffix(name, ".css"):
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		compressible = true
+	case strings.HasSuffix(name, ".svg"):
+		w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
+		compressible = true
+	}
+	// 缓存策略：index.html 必须每次校验（拿到新版 ?v= 引用），ETag 命中回 304；
+	// 带当前版本号 ?v= 的静态文件内容随版本固定，长缓存 immutable，刷新不再重下。
+	// 无 ?v= 或版本对不上时不长缓存，避免升级后吃旧文件。
+	if name == "index.html" {
+		w.Header().Set("Cache-Control", "no-store")
+	} else if v := r.URL.Query().Get("v"); v != "" && v == s.assetVersion() {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	sum := sha256.Sum256(raw)
+	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Vary", "Accept-Encoding")
+	if match := r.Header.Get("If-None-Match"); match == etag || match == "*" {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	body := raw
+	if compressible && len(raw) > 512 && acceptsGzip(r) {
+		if gz := s.gzipBytes(name, raw); gz != nil && len(gz) < len(raw) {
+			body = gz
+			w.Header().Set("Content-Encoding", "gzip")
+		}
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	w.Write(body)
 }
 
 // ---------- auth handlers ----------
@@ -570,30 +670,42 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 400, "请求格式不对")
 		return
 	}
-	hash, err := s.app.Store.GetUser(body.Username)
-	if err != nil {
-		hash = dummyHash
-	}
-	if !s.loginAllowed(clientIPOf(r)) {
-		errJSON(w, 429, "登录失败次数过多，请 15 分钟后再试")
+	if remaining := s.loginLockRemaining(clientIPOf(r)); remaining > 0 {
+		errJSON(w, 429, loginLockedMessage(remaining))
 		return
 	}
+	hash, err := s.app.Store.GetUser(body.Username)
 	if err == nil && !isBcryptHash(hash) {
-		s.loginFailed(clientIPOf(r))
-		errJSON(w, 401, "账号密码已损坏，请用本机 CLI（sssingbox admin reset）重置密码")
+		failures := s.loginFailed(clientIPOf(r))
+		errJSON(w, 401, loginFailureMessage("账号密码已损坏，请用本机 CLI（sssingbox admin reset）重置密码", failures))
+		return
+	}
+	if err != nil {
+		// 用户名不存在时，再核对密码是否与现有账号相符，以便分别提示：
+		// 密码对、用户名错；或用户名不存在且密码也错。
+		passwordMatchesExisting := false
+		for _, username := range s.app.Store.ListUsers() {
+			existingHash, getErr := s.app.Store.GetUser(username)
+			if getErr == nil && isBcryptHash(existingHash) && bcrypt.CompareHashAndPassword([]byte(existingHash), []byte(body.Password)) == nil {
+				passwordMatchesExisting = true
+				break
+			}
+		}
+		failures := s.loginFailed(clientIPOf(r))
+		if passwordMatchesExisting {
+			errJSON(w, 401, loginFailureMessage("用户名错误", failures))
+		} else {
+			errJSON(w, 401, loginFailureMessage("用户名不存在，密码错误", failures))
+		}
 		return
 	}
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(body.Password)) != nil {
-		s.loginFailed(clientIPOf(r))
-		errJSON(w, 401, "账号或密码不对")
+		failures := s.loginFailed(clientIPOf(r))
+		errJSON(w, 401, loginFailureMessage("密码错误", failures))
 		return
 	}
-	if err != nil {
-		s.loginFailed(clientIPOf(r))
-		errJSON(w, 401, "账号或密码不对")
-		return
-	}
-	s.loginSucceeded(clientIPOf(r))
+	// 密码对了还不能清失败计数：若还要过 2FA，动态码输错应与此前失败
+	// 连续计数；完整登录成功（免 2FA 或 2FA 通过）时才清零。
 	totpState, _ := s.totpSecretRead("totp_secret")
 	if !isLoopbackIP(clientIPOf(r)) && totpState == totpSecretBroken {
 		errJSON(w, 500, "二次验证密钥损坏，请用本机 SSH 菜单关闭二次验证后重新开通")
@@ -604,6 +716,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.totpChallengePut(tmp, totpChallenge{username: body.Username, remember: body.Remember, exp: time.Now().Add(5 * time.Minute)})
 		okJSON(w, map[string]interface{}{"need_2fa": true, "tmp": tmp})
 		return
+	}
+	s.loginSucceeded(clientIPOf(r))
+	if totpState == totpSecretOK && !isLoopbackIP(clientIPOf(r)) {
+		// 已验证 IP 登录成功时刷新为长期信任，旧版 30 天条目也一并转换。
+		s.totpMarkIP(clientIPOf(r))
 	}
 	exp := time.Now().Add(24 * time.Hour)
 	maxAge := 86400
@@ -632,8 +749,8 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 400, "请求格式不对")
 		return
 	}
-	if !s.loginAllowed(clientIPOf(r)) {
-		errJSON(w, 429, "登录失败次数过多，请 15 分钟后再试")
+	if remaining := s.loginLockRemaining(clientIPOf(r)); remaining > 0 {
+		errJSON(w, 429, loginLockedMessage(remaining))
 		return
 	}
 	ch, ok := s.totpChallengeTake(body.Tmp)
@@ -653,8 +770,8 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 		passed = true
 	}
 	if !passed {
-		s.loginFailed(clientIPOf(r))
-		errJSON(w, 401, "动态码不对")
+		failures := s.loginFailed(clientIPOf(r))
+		errJSON(w, 401, loginFailureMessage("动态码错误", failures))
 		return
 	}
 	s.loginSucceeded(clientIPOf(r))
@@ -695,7 +812,18 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 // ---------- first-run setup ----------
 
 func (s *Server) handleSetupStatus(w http.ResponseWriter, r *http.Request) {
-	okJSON(w, map[string]interface{}{"setup_required": s.app.Store.UserCount() == 0, "version": version.Version})
+	// 带上登录态：前端启动只发这一个请求即可决定进 setup / 登录 / 主界面，
+	// 不再串行 setup-status → /api/me 两次往返。
+	username, authed := s.sessionUser(r)
+	data := map[string]interface{}{
+		"setup_required": s.app.Store.UserCount() == 0,
+		"version":        version.Version,
+		"authed":         authed,
+	}
+	if authed {
+		data["username"] = username
+	}
+	okJSON(w, data)
 }
 
 func (s *Server) setSession(w http.ResponseWriter, r *http.Request, username string) {

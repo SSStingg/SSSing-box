@@ -2,6 +2,17 @@
 
 # Changelog
 
+## 1.0.4 (2026-12-24)
+
+- Chain split domain list editor: the list now opens in a large editor with search, line numbers and an A-Z index; an "auto sort" toggle (off by default) sorts and dedupes on open and on save (symbols, then digits, then letters), while off keeps the original order and `# category` comment lines. Exact-domain mode: ticking it marks selected lines with `=` so only that exact domain is routed and subdomains are not; unticked lines keep suffix coverage (the domain plus all subdomains). Both modes can mix in one group and are verified with real traffic.
+
+- Login errors now say what is actually wrong: wrong password, wrong username, and non-existent username are reported separately (both wrong reports both), with the remaining attempts shown. The frontend no longer swallows specific errors into a generic "not logged in"; wrong 2FA codes and wrong old passwords also show the real message.
+- Brute-force lockout raised from 15 to 60 minutes: 5 consecutive failures from the same IP lock it for 60 minutes. Password and 2FA-code failures share one counter, and entering the correct password no longer resets it to bypass 2FA rate limiting.
+- 2FA trusted IPs are now permanent: an IP passes two-factor verification once and is not asked again on later logins; existing unexpired trusts convert to permanent on login. Existing 2FA enrollments keep working unchanged after upgrade.
+- Rollback hole fixed: a config that passes check but crashes the core on startup is now caught — apply only counts as successful after the same process stays alive for 3 seconds, otherwise it rolls back. Rolled back / rollback failed / no previous config are reported distinctly instead of falsely claiming success.
+- 2FA endpoints no longer swallow errors: a corrupt key file is refused instead of being silently regenerated, no QR code is issued, and the existing enrollment and recovery codes are left untouched; a failed save during enrollment issues no recovery codes.
+- 20 fixes from a full code review: panel TLS/header timeouts (slow handshakes no longer hold connections); ACME account keys are never silently overwritten when corrupt, zone lookup paginates, status polling is capped; Snell without a Host picks a random SNI instead of falling back to bing.com; install.sh validates ports and fully escapes JSON control characters; updates stream to disk instead of loading the whole package into memory and no longer stick in "running" after a failure; public-IP collection handles fragmented responses, system-info underflow guards, duplicate public-IP lookups coalesced; stale certificate cleanup and expiry checks, atomic Cloudflare token writes, upload size limits; SS IPv6 and Trojan link fixes, port-range validation and Clash hop normalization; locked log trimming, migration error checks, ticker-based certificate renewal, chain table cleanup verification.
+
 ## 1.0.3 (2026-11-23)
 
 - Chain routing: one A node with multiple B nodes (B1/B2/B3 plus an optional fallback B), global direct passthrough, A-node switching; all three subscription formats include chain names.

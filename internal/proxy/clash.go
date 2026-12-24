@@ -246,8 +246,8 @@ func ClashProxy(protocol, configJSON, address string, port int, sni, name string
 			p["obfs"] = "salamander"
 			p["obfs-password"] = cfg.ObfsPassword
 		}
-		if _, _, err := ParseHopPorts(cfg.HopPorts); err == nil {
-			p["ports"] = cfg.HopPorts
+		if start, end, err := ParseHopPorts(cfg.HopPorts); err == nil {
+			p["ports"] = fmt.Sprintf("%d-%d", start, end)
 		}
 		return p, nil
 	case "tuic":

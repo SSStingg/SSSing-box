@@ -50,7 +50,7 @@ func TestValidateAndNormalizeRoutes_SuccessAndDedup(t *testing.T) {
 	if len(norm) != 3 {
 		t.Fatalf("应返回 3 组归一化清单，实际 %d", len(norm))
 	}
-	if norm[0] != "openai.com\n1.1.1.0/24" {
+	if norm[0] != "openai.com\n1.1.1.0/24\n# 注释" {
 		t.Errorf("第 1 组组内去重结果不对：%q", norm[0])
 	}
 	if norm[1] != "netflix.com\n8.8.8.8\n2606:4700:4700::1111" {
@@ -187,5 +187,19 @@ func TestSingBoxChainRules_MultiRoutesAndFallback(t *testing.T) {
 	}
 	if _, hasDom := rules[4]["domain_suffix"]; hasDom {
 		t.Fatalf("兜底规则不应带域名限制：%v", rules[4])
+	}
+}
+
+func TestValidateAndNormalizeRoutes_PreservesCommentsAndOrder(t *testing.T) {
+	norm, err := ValidateAndNormalizeRoutes([]ChainRouteSpec{{
+		BNodeID: "b1",
+		List:    "# AI类\nOpenAI.com\n\n# 视频\nyoutube.com\nopenai.com\n1.1.1.0/24\n",
+	}})
+	if err != nil {
+		t.Fatalf("分类注释清单应通过：%v", err)
+	}
+	want := "# AI类\nopenai.com\n\n# 视频\nyoutube.com\n1.1.1.0/24"
+	if norm[0] != want {
+		t.Errorf("注释/顺序/空行保留不对：\n got %q\nwant %q", norm[0], want)
 	}
 }

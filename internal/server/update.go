@@ -2,7 +2,6 @@ package server
 
 import (
 	"archive/tar"
-	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -151,6 +150,7 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer atomic.StoreInt32(&s.updRunning, 0)
+	defer s.setUpdPhase("")
 	current := version.Version
 	if current == "dev" {
 		errJSON(w, 400, "开发版不走在线更新，请用安装器重装")
@@ -201,7 +201,6 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setUpdPhase("downloading")
-	defer s.setUpdPhase("")
 	dl := func(url string, limit int64) ([]byte, error) {
 		req, err := http.NewRequest("GET", url, nil)
 		if err != nil {
@@ -227,11 +226,12 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		}
 		return data, nil
 	}
-	pkg, err := dl(assetURL, 512*1024*1024)
+	pkgPath, pkgSum, err := downloadToTempFile(assetURL, s.app.Dir, 512*1024*1024)
 	if err != nil {
 		errJSON(w, 500, "下载失败："+err.Error())
 		return
 	}
+	defer os.Remove(pkgPath)
 	// sha256 校验是强制的：Release 里没有校验文件就直接中止，绝不跳过。
 	// 以前是“有文件才验”，一次漏发 .sha256 就会让所有更新零校验装机。
 	if shaURL == "" {
@@ -248,14 +248,13 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 500, "校验文件为空")
 		return
 	}
-	sum := sha256.Sum256(pkg)
-	if hex.EncodeToString(sum[:]) != strings.ToLower(want[0]) {
+	if pkgSum != strings.ToLower(want[0]) {
 		errJSON(w, 500, "sha256 校验失败，包可能损坏，已放弃更新")
 		return
 	}
 	s.setUpdPhase("installing")
 	// 解包：tar 里只有一个 sssingbox 二进制。
-	newBin, err := extractPanelBinary(pkg)
+	newBin, err := extractPanelBinary(pkgPath, s.app.Dir)
 	if err != nil {
 		errJSON(w, 500, "解包失败："+err.Error())
 		return
@@ -291,8 +290,7 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 	// 期间其他接口（列表/查询）不再被 10 分钟的下载卡住。
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	oldData, err := os.ReadFile(exe)
-	if err != nil {
+	if _, err := os.Stat(exe); err != nil {
 		errJSON(w, 500, "读旧二进制失败："+err.Error())
 		return
 	}
@@ -300,20 +298,16 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 	// 成功启动后新二进制会删掉它，稳态零备份。以前是带时间戳的
 	// .bak-<时间戳>，每更一次磁盘上就多一个 20MB 文件。
 	bak := panelBackupPath(exe)
-	if err := os.WriteFile(bak, oldData, 0755); err != nil {
+	if err := copyFileAtomic(exe, bak, 0755); err != nil {
 		errJSON(w, 500, "备份旧二进制失败："+err.Error())
 		return
 	}
 	// 顺手清掉以前攒下的带时间戳旧备份。
 	CleanupStaleBackups(exe)
-	newData, err := os.ReadFile(newBin)
-	if err != nil {
-		errJSON(w, 500, "读新二进制失败："+err.Error())
-		return
-	}
 	// .new 残留统一清掉：重命名成功后它已不存在，失败时 defer 负责收尾。
 	defer os.Remove(exe + ".new")
-	if err := os.WriteFile(exe+".new", newData, 0755); err != nil {
+	defer os.Remove(exe + ".new.tmp")
+	if err := copyFileAtomic(newBin, exe+".new", 0755); err != nil {
 		errJSON(w, 500, "写新二进制失败："+err.Error())
 		return
 	}
@@ -357,8 +351,82 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 	okJSON(w, map[string]interface{}{"version": latest, "restart_required": restartRequired, "backup": bak})
 }
 
-func extractPanelBinary(pkg []byte) (string, error) {
-	gz, err := gzip.NewReader(bytes.NewReader(pkg))
+func downloadToTempFile(url, dir string, limit int64) (string, string, error) {
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("User-Agent", "sssingbox-panel")
+	resp, err := (&http.Client{Timeout: 10 * time.Minute}).Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return "", "", fmt.Errorf("download %d", resp.StatusCode)
+	}
+	if resp.ContentLength > limit {
+		return "", "", fmt.Errorf("下载超过 %d 字节上限，疑似异常响应", limit)
+	}
+	tmp, err := os.CreateTemp(dir, "sssingbox-update-pkg-*")
+	if err != nil {
+		return "", "", err
+	}
+	name := tmp.Name()
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, limit+1))
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(name)
+		return "", "", err
+	}
+	if n > limit {
+		_ = os.Remove(name)
+		return "", "", fmt.Errorf("下载超过 %d 字节上限，疑似异常响应", limit)
+	}
+	return name, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func copyFileAtomic(src, dst string, perm os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := dst + ".tmp"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Chmod(tmp, perm); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func extractPanelBinary(pkgPath, dir string) (string, error) {
+	pkg, err := os.Open(pkgPath)
+	if err != nil {
+		return "", err
+	}
+	defer pkg.Close()
+	gz, err := gzip.NewReader(pkg)
 	if err != nil {
 		return "", err
 	}
@@ -375,24 +443,22 @@ func extractPanelBinary(pkg []byte) (string, error) {
 		if filepath.Base(hdr.Name) != "sssingbox" || hdr.Typeflag != tar.TypeReg {
 			continue
 		}
-		data, err := io.ReadAll(io.LimitReader(tr, 512*1024*1024+1))
-		if err != nil {
-			return "", err
-		}
-		if len(data) == 0 {
-			return "", fmt.Errorf("包里的二进制为空")
-		}
-		tmp, err := os.CreateTemp("", "sssingbox-update-*")
+		tmp, err := os.CreateTemp(dir, "sssingbox-update-*")
 		if err != nil {
 			return "", err
 		}
 		tmpName := tmp.Name()
-		if _, err := tmp.Write(data); err != nil {
-			tmp.Close()
-			os.Remove(tmpName)
-			return "", err
+		n, err := io.Copy(tmp, io.LimitReader(tr, 512*1024*1024+1))
+		if cerr := tmp.Close(); err == nil {
+			err = cerr
 		}
-		tmp.Close()
+		if err != nil || n == 0 || n > 512*1024*1024 {
+			_ = os.Remove(tmpName)
+			if err != nil {
+				return "", err
+			}
+			return "", fmt.Errorf("包里的二进制为空或过大")
+		}
 		_ = os.Chmod(tmpName, 0755)
 		return tmpName, nil
 	}

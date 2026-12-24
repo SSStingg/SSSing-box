@@ -43,11 +43,17 @@ func b64url(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
 // loadOrCreateAccountKey：账户密钥 ECDSA P-256，存指定路径（0600）。
 func loadOrCreateAccountKey(path string) (*ecdsa.PrivateKey, error) {
 	if der, err := os.ReadFile(path); err == nil {
-		if block, _ := pem.Decode(der); block != nil {
-			if key, err := x509.ParseECPrivateKey(block.Bytes); err == nil {
-				return key, nil
-			}
+		block, _ := pem.Decode(der)
+		if block == nil {
+			return nil, fmt.Errorf("ACME 账户密钥文件损坏（%s）：拒绝覆盖，请人工检查或移走后重试", path)
 		}
+		key, err := x509.ParseECPrivateKey(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("ACME 账户密钥文件损坏（%s）：拒绝覆盖，请人工检查或移走后重试: %w", path, err)
+		}
+		return key, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -553,16 +559,26 @@ func dns01BaseDomain(domain string) string { return strings.TrimPrefix(domain, "
 
 // findZoneID：按域名找最长匹配的托管 zone（子域名归属父 zone，如 a.b.example.com → example.com）。
 func (c *cfClient) findZoneID(domain string) (string, error) {
-	raw, err := c.do("GET", "/zones?per_page=100", nil)
-	if err != nil {
-		return "", err
-	}
 	var zones []struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
-	if json.Unmarshal(raw, &zones) != nil {
-		return "", errors.New("Cloudflare zone 列表解析失败")
+	for page := 1; page <= 10; page++ {
+		raw, err := c.do("GET", fmt.Sprintf("/zones?per_page=100&page=%d", page), nil)
+		if err != nil {
+			return "", err
+		}
+		var batch []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(raw, &batch) != nil {
+			return "", errors.New("Cloudflare zone 列表解析失败")
+		}
+		zones = append(zones, batch...)
+		if len(batch) < 100 {
+			break
+		}
 	}
 	base := strings.ToLower(dns01BaseDomain(domain))
 	best, bestLen := "", -1
@@ -575,6 +591,9 @@ func (c *cfClient) findZoneID(domain string) (string, error) {
 		}
 	}
 	if best == "" {
+		if len(zones) >= 1000 {
+			return "", fmt.Errorf("Cloudflare zone 数量超过 1000 分页上限，未能确认域名 %s 的托管 zone", domain)
+		}
 		return "", fmt.Errorf("Cloudflare 未找到域名 %s 的托管 zone（域名须托管到 Cloudflare）", domain)
 	}
 	return best, nil

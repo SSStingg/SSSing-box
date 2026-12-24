@@ -87,7 +87,29 @@ http_ok() {
 }
 
 # JSON 转义（供初始化账号与菜单登录/改密共用；定义放前面，初始化 POST 就能用）
-json_escape() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+json_escape() {
+	# 逐字节转义：引号/反斜杠/控制字符（含换行）都处理，UTF-8 原样透传。
+	printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n' | {
+		hex=$(cat)
+		out=""
+		while [ -n "$hex" ]; do
+			h=$(printf '%s' "$hex" | cut -c1-2)
+			hex=$(printf '%s' "$hex" | cut -c3-)
+			case "$h" in
+				22) out="$out\\\"" ;;
+				5c) out="$out\\\\" ;;
+				08) out="$out\\b" ;;
+				09) out="$out\\t" ;;
+				0a) out="$out\\n" ;;
+				0c) out="$out\\f" ;;
+				0d) out="$out\\r" ;;
+				0[0-9a-f]|1[0-9a-f]) out="$out\\u00$h" ;;
+				*) out="$out$(printf "\\$(printf '%03o' "0x$h")")" ;;
+			esac
+		done
+		printf '%s' "$out"
+	}
+}
 
 # ---------- nftables（流量统计用）：没有就自动装 ----------
 ensure_nft() {
@@ -433,6 +455,16 @@ while [ $# -gt 0 ]; do
 		*) echo "未知参数：$1"; usage; exit 1 ;;
 	esac
 done
+
+case "$PORT" in
+	''|*[!0-9]*)
+		echo "错误：端口必须是 1-65535 的数字：$PORT"; exit 1 ;;
+esac
+# 去前导零防八进制误读，再验范围（长度先卡，防超长数字溢出）。
+PORT=$(printf '%s' "$PORT" | sed 's/^0*//')
+if [ -z "$PORT" ] || [ "${#PORT}" -gt 5 ] || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+	echo "错误：端口必须是 1-65535 的数字"; exit 1
+fi
 
 if [ "$(id -u)" -ne 0 ]; then
 	echo "错误：请用 root 运行（需要写 /usr/local/bin 与服务配置）"

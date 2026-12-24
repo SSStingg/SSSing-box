@@ -3,6 +3,7 @@ package sysinfo
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -284,6 +285,13 @@ func UDPConntrack(ports map[int]bool) int {
 	return count
 }
 
+func subSat(a, b uint64) uint64 {
+	if b > a {
+		return 0
+	}
+	return a - b
+}
+
 func Snapshot(diskPath string) System {
 	mt, ma, st, sf := memInfo()
 	du, dt := diskUsage(diskPath)
@@ -293,12 +301,12 @@ func Snapshot(diskPath string) System {
 	return System{
 		CPUPercent:  cpuPercent(),
 		CPUCores:    runtime.NumCPU(),
-		MemUsed:     mt - ma,
+		MemUsed:     subSat(mt, ma),
 		MemTotal:    mt,
-		MemPercent:  pct(mt-ma, mt),
-		SwapUsed:    st - sf,
+		MemPercent:  pct(subSat(mt, ma), mt),
+		SwapUsed:    subSat(st, sf),
 		SwapTotal:   st,
-		SwapPercent: pct(st-sf, st),
+		SwapPercent: pct(subSat(st, sf), st),
 		DiskUsed:    du,
 		DiskTotal:   dt,
 		DiskPercent: pct(du, dt),
@@ -345,9 +353,11 @@ func fetchIP6(url string) string {
 		return ""
 	}
 	defer resp.Body.Close()
-	buf := make([]byte, 128)
-	n, _ := resp.Body.Read(buf)
-	ip := strings.TrimSpace(string(buf[:n]))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 128))
+	if err != nil {
+		return ""
+	}
+	ip := strings.TrimSpace(string(data))
 	parsed := net.ParseIP(ip)
 	if parsed == nil || parsed.To4() != nil {
 		return ""
@@ -363,9 +373,11 @@ func fetchIP(url string) string {
 		return ""
 	}
 	defer resp.Body.Close()
-	buf := make([]byte, 64)
-	n, _ := resp.Body.Read(buf)
-	ip := strings.TrimSpace(string(buf[:n]))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 64))
+	if err != nil {
+		return ""
+	}
+	ip := strings.TrimSpace(string(data))
 	// validate dotted quad
 	parts := strings.Split(ip, ".")
 	if len(parts) != 4 {

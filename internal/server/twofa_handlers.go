@@ -30,7 +30,16 @@ func (s *Server) handle2FAStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) totpBeginResponse(w http.ResponseWriter, r *http.Request) {
 	secret := randTOTPSecret()
-	s.setTOTPSecretValue("totp_pending", secret)
+	if err := s.setTOTPSecretValue("totp_pending", secret); err != nil {
+		errJSON(w, 500, "二次验证密钥保存失败，无法开通："+err.Error())
+		return
+	}
+	// 回读验证：存进去的必须能原样解出来，才发二维码。存不进去还发码，
+	// 用户扫完永远开通不了。
+	if state, back := s.totpSecretRead("totp_pending"); state != totpSecretOK || back != secret {
+		errJSON(w, 500, "二次验证密钥保存后无法读回，无法开通，请检查数据目录与密钥文件")
+		return
+	}
 	username, _ := s.sessionUser(r)
 	otpauth := totpOTPAuthURL(username, secret)
 	qr, err := totpQR(otpauth)
@@ -86,10 +95,23 @@ func (s *Server) handle2FAEnable(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 400, "动态码不对")
 		return
 	}
-	s.setTOTPSecretValue("totp_secret", pending)
-	s.setTOTPSecretValue("totp_pending", "")
+	prevSecret := s.app.Store.GetSetting("totp_secret")
+	if err := s.setTOTPSecretValue("totp_secret", pending); err != nil {
+		errJSON(w, 500, "二次验证开通失败，密钥保存不了："+err.Error())
+		return
+	}
+	if state, back := s.totpSecretRead("totp_secret"); state != totpSecretOK || back != pending {
+		errJSON(w, 500, "二次验证开通失败，密钥保存后无法读回")
+		return
+	}
 	codes := genRecoveryCodes()
-	_ = s.app.Store.SetSetting("totp_recovery", hashRecoveryCodes(codes))
+	if err := s.app.Store.SetSetting("totp_recovery", hashRecoveryCodes(codes)); err != nil {
+		// 恢复码存不进去就不能发：发了也用不了。回滚到开通前的旧绑定。
+		_ = s.app.Store.SetSetting("totp_secret", prevSecret)
+		errJSON(w, 500, "二次验证开通失败，恢复码保存不了："+err.Error())
+		return
+	}
+	_ = s.setTOTPSecretValue("totp_pending", "")
 	s.totpMarkIP(clientIPOf(r))
 	okJSON(w, map[string]interface{}{"recovery": codes})
 }

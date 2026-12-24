@@ -57,9 +57,15 @@ CREATE INDEX IF NOT EXISTS idx_daily_date ON traffic_daily(date);
 		var notnull int
 		var dflt interface{}
 		var pk int
-		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err == nil {
-			cols[name] = true
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
 		}
+		cols[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
 	}
 	rows.Close()
 	if !cols["quota_mode"] {
@@ -84,9 +90,15 @@ CREATE INDEX IF NOT EXISTS idx_daily_date ON traffic_daily(date);
 		var notnull int
 		var dflt interface{}
 		var pk int
-		if err := rows2.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err == nil {
-			chainCols[name] = true
+		if err := rows2.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			rows2.Close()
+			return err
 		}
+		chainCols[name] = true
+	}
+	if err := rows2.Err(); err != nil {
+		rows2.Close()
+		return err
 	}
 	rows2.Close()
 	if !chainCols["mode"] {

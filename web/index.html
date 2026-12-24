@@ -6,7 +6,24 @@
 <title>SSSing-box · 多协议代理面板</title>
 <link rel="icon" type="image/svg+xml" href="__PANEL_BASE__/favicon.svg?v=__APP_VERSION__">
 <link rel="stylesheet" href="__PANEL_BASE__/style.css?v=__APP_VERSION__">
-<script>window.PANEL_BASE = "__PANEL_BASE__";</script>
+<link rel="preload" as="script" href="__PANEL_BASE__/app.js?v=__APP_VERSION__">
+<script>window.PANEL_BASE = "__PANEL_BASE__";
+// 登录/创建/验证按钮的即时反馈：写在 index 内联脚本里，点击当帧就变「登录中…」+转圈并禁用，
+// 不依赖 app.js 是否已加载完/是否吃到旧缓存；app.js 还没到就等它到了再执行，绝不点了没反应。
+window.authClick = function(btn, busyText, fnName){
+  if (!btn || btn.disabled) return;
+  if (!btn.dataset.label) btn.dataset.label = btn.textContent;
+  btn.disabled = true;
+  btn.innerHTML = '<span class="btn-spin"></span>' + busyText;
+  var run = function(){ if (typeof window[fnName] === 'function'){ window[fnName](); return true; } return false; };
+  if (run()) return;
+  var n = 0;
+  var t = setInterval(function(){
+    if (run()){ clearInterval(t); return; }
+    if (++n > 100){ clearInterval(t); btn.disabled = false; btn.textContent = btn.dataset.label; }
+  }, 100);
+};
+</script>
 </head>
 <body>
 
@@ -19,7 +36,7 @@
     <div class="field"><label>用户名</label><input id="setupUser" autocomplete="username"></div>
     <div class="field"><label>密码（至少 6 位）</label><input id="setupPass" type="password" autocomplete="new-password"></div>
     <div class="field"><label>确认密码</label><input id="setupPass2" type="password" autocomplete="new-password"></div>
-    <button class="btn" style="width:100%;margin-top:4px" onclick="doSetup()">创建管理员并进入</button>
+    <button class="btn" id="setupBtn" style="width:100%;margin-top:4px" onclick="authClick(this,'创建中…','doSetup')">创建管理员并进入</button>
     <div class="err" id="setupErr"></div>
   </div>
 </div>
@@ -33,10 +50,10 @@
     <div class="field"><label>管理员账号</label><input id="loginUser" autocomplete="username" placeholder="请输入账号"></div>
     <div class="field"><label>登录密码</label><input id="loginPass" type="password" autocomplete="current-password" placeholder="请输入密码"></div>
     <div class="field" style="display:flex;align-items:center"><label style="display:inline-flex;align-items:center;gap:8px;margin:0;cursor:pointer;font-weight:500;color:var(--txt-muted)"><input type="checkbox" id="loginRemember" checked> 保持登录状态（30 天）</label></div>
-    <button class="btn" style="width:100%" onclick="doLogin()">进入控制台</button>
+    <button class="btn" id="loginBtn" style="width:100%" onclick="authClick(this,'登录中…','doLogin')">进入控制台</button>
     <div id="login2faWrap" style="display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--line-subtle)">
       <div class="field"><label>二次验证动态码</label><input id="login2fa" inputmode="numeric" autocomplete="one-time-code" placeholder="6 位动态码或恢复码"></div>
-      <button class="btn" style="width:100%" onclick="doLogin2fa()">验证并登录</button>
+      <button class="btn" id="login2faBtn" style="width:100%" onclick="authClick(this,'验证中…','doLogin2fa')">验证并登录</button>
     </div>
     <div class="err" id="loginErr"></div>
   </div>

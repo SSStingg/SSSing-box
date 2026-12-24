@@ -290,12 +290,11 @@ func DefaultTrojan() TrojanConfig {
 func TrojanLink(address string, port int, sni string, cfg TrojanConfig, name string) string {
 	u := &url.URL{
 		Scheme:   "trojan",
-		User:     url.UserPassword("", cfg.Password),
+		User:     url.User(cfg.Password),
 		Host:     hostPort(address, port),
 		Fragment: name,
 	}
-	// trojan 链接的密码习惯放用户名位（trojan://password@host），
-	// url.UserPassword("", pw) 会写成 :password@，所以手动拼。
+	// trojan 链接的密码放用户名位（trojan://password@host）。
 	q := url.Values{}
 	if cfg.Mode == "cf" {
 		// CF 档与 VMess 同款回退：Domain 空时用 SNI，否则 sni= 空的死链（P1-24）。
@@ -335,10 +334,7 @@ func TrojanLink(address string, port int, sni string, cfg TrojanConfig, name str
 		q.Set("type", "tcp")
 	}
 	u.RawQuery = q.Encode()
-	s := u.String()
-	// 把 ":password@" 换成 "password@"（trojan 的惯用写法）
-	s = strings.Replace(s, "trojan://:", "trojan://", 1)
-	return s
+	return u.String()
 }
 
 // ---------- WireGuard ----------

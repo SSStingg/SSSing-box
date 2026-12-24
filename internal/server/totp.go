@@ -161,8 +161,21 @@ func (s *Server) totpKey() ([]byte, error) {
 	}
 	path := filepath.Join(s.app.Dir, totpKeyFile)
 	if raw, err := os.ReadFile(path); err == nil {
-		if key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw))); err == nil && len(key) == 32 {
-			return key, nil
+		key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
+		if err != nil || len(key) != 32 {
+			return nil, fmt.Errorf("TOTP 密钥文件损坏（%s）：拒绝覆盖，请人工检查", path)
+		}
+		return key, nil
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	// 密钥文件缺失但库里已有 v1: 密文：绝不生成新密钥覆盖恢复可能，
+	// 否则旧密文永久解不开。无密文（首次开通）才生成。
+	if s.app.Store != nil {
+		for _, name := range []string{"totp_secret", "totp_pending"} {
+			if strings.HasPrefix(s.app.Store.GetSetting(name), "v1:") {
+				return nil, fmt.Errorf("TOTP 密钥文件缺失但已开通二次验证：拒绝生成新密钥，请恢复 .totp_key 或走 SSH 菜单关闭二次验证")
+			}
 		}
 	}
 	key := make([]byte, 32)
@@ -270,25 +283,26 @@ func (s *Server) getTOTPSecretValue(name string) string {
 }
 
 // setTOTPSecretValue：加密后写 TOTP 密钥类设置。空值直接清掉。
-func (s *Server) setTOTPSecretValue(name, plain string) {
+// 错误必须返回给调用方：以前加密/入库失败只打日志就吞掉，begin 接口
+// 照样回 200 发二维码，用户扫了也开通不了，还以为是自己码输错了。
+func (s *Server) setTOTPSecretValue(name, plain string) error {
 	if plain == "" {
-		_ = s.app.Store.SetSetting(name, "")
-		return
+		return s.app.Store.SetSetting(name, "")
 	}
 	enc, err := s.encryptTOTPSecret(plain)
 	if err != nil {
 		log.Printf("TOTP 密钥加密失败（%s）：%v", name, err)
-		return
+		return err
 	}
-	_ = s.app.Store.SetSetting(name, enc)
+	return s.app.Store.SetSetting(name, enc)
 }
 
 // ---------- 已验证 IP ----------
 
-// 已验证 IP：30 天过期。以前是永久信任，IP 一换主人就等于 2FA 白开。
-// 新格式 [{"ip":"1.2.3.4","exp":1730000000}]；旧格式 ["1.2.3.4"]（纯字符串
-// 列表）读到按已过期处理——不信任，但也不报错，下次登录重新验证即可。
-const totpIPTrustDays = 30
+// 已验证 IP：同 IP 只验第一次，后续免输动态码，长期信任。
+// 格式 [{"ip":"1.2.3.4","exp":0}]，exp=0 表示长期；旧版带未来 exp 的
+// 未过期条目继续有效，登录成功时由 totpMarkIP 转成长期。已过期条目与
+// 更旧的纯字符串列表不信任，下次登录重新验证一次即可。
 
 type totpIPEntry struct {
 	IP  string `json:"ip"`
@@ -306,7 +320,7 @@ func (s *Server) totpIPVerified(ip string) bool {
 	}
 	now := time.Now().Unix()
 	for _, e := range entries {
-		if e.IP == ip && e.Exp > now {
+		if e.IP == ip && (e.Exp == 0 || e.Exp > now) {
 			return true
 		}
 	}
@@ -322,11 +336,11 @@ func (s *Server) totpMarkIP(ip string) {
 	now := time.Now().Unix()
 	kept := entries[:0]
 	for _, e := range entries {
-		if e.Exp > now && e.IP != ip {
+		if (e.Exp == 0 || e.Exp > now) && e.IP != ip {
 			kept = append(kept, e)
 		}
 	}
-	kept = append(kept, totpIPEntry{IP: ip, Exp: now + int64(totpIPTrustDays)*24*3600})
+	kept = append(kept, totpIPEntry{IP: ip, Exp: 0})
 	if len(kept) > 100 { // 只留最近 100 个，防无限长。
 		kept = kept[len(kept)-100:]
 	}
