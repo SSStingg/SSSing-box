@@ -13,6 +13,7 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -25,9 +26,16 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+	"sssingbox/internal/i18n"
 	"sssingbox/internal/store"
 	"sssingbox/internal/version"
 )
+
+// tr 按当前 CLI 语言翻译文案（SSSINGBOX_LANG/LANG 环境或菜单里切换）。
+func tr(zh string) string { return i18n.Tr(zh) }
+
+// trf 翻译带 % 占位符的格式串并填充参数。
+func trf(zh string, args ...interface{}) string { return fmt.Sprintf(tr(zh), args...) }
 
 type options struct {
 	dataDir string
@@ -58,11 +66,11 @@ func loadCredentials(dataDir string) (credentials, error) {
 	}
 	b, err := os.ReadFile(credPath(dataDir))
 	if err != nil {
-		return credentials{}, fmt.Errorf("未找到 CLI 凭证文件 %s（安装器自动生成；面板里改过密码后请跑 sssingbox login 重新保存）", credPath(dataDir))
+		return credentials{}, errors.New(trf("未找到 CLI 凭证文件 %s（安装器自动生成；面板里改过密码后请跑 sssingbox login 重新保存）", credPath(dataDir)))
 	}
 	var c credentials
 	if err := json.Unmarshal(b, &c); err != nil || c.Username == "" {
-		return credentials{}, fmt.Errorf("CLI 凭证文件损坏，请跑 sssingbox login 重新保存")
+		return credentials{}, errors.New(tr("CLI 凭证文件损坏，请跑 sssingbox login 重新保存"))
 	}
 	return c, nil
 }
@@ -96,6 +104,7 @@ func newClient(o options) (*client, error) {
 		body, _ := json.Marshal(map[string]string{"username": cred.Username, "password": cred.Password})
 		req, _ := http.NewRequest("POST", base+"/api/login", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Panel-Lang", i18n.Current())
 		resp, err := hc.Do(req)
 		if err != nil {
 			continue
@@ -109,9 +118,9 @@ func newClient(o options) (*client, error) {
 		if out.OK {
 			return &client{base: base, http: hc, username: cred.Username, password: cred.Password}, nil
 		}
-		return nil, fmt.Errorf("面板登录失败：%s（账号密码不对，或凭证文件已过期，跑 sssingbox login 重新保存）", out.Error)
+		return nil, errors.New(trf("面板登录失败：%s（账号密码不对，或凭证文件已过期，跑 sssingbox login 重新保存）", out.Error))
 	}
-	return nil, fmt.Errorf("连不上本机面板（端口 %d）：面板没运行的话先启动面板服务", o.port)
+	return nil, errors.New(trf("连不上本机面板（端口 %d）：面板没运行的话先启动面板服务", o.port))
 }
 
 func (c *client) call(method, path string, payload interface{}) (map[string]interface{}, error) {
@@ -121,6 +130,7 @@ func (c *client) call(method, path string, payload interface{}) (map[string]inte
 		body = bytes.NewReader(b)
 	}
 	req, _ := http.NewRequest(method, c.base+path, body)
+	req.Header.Set("X-Panel-Lang", i18n.Current())
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -131,13 +141,13 @@ func (c *client) call(method, path string, payload interface{}) (map[string]inte
 	defer resp.Body.Close()
 	var out map[string]interface{}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, fmt.Errorf("面板返回了解析不了的内容（HTTP %d）", resp.StatusCode)
+		return nil, errors.New(trf("面板返回了解析不了的内容（HTTP %d）", resp.StatusCode))
 	}
 	if ok, _ := out["ok"].(bool); !ok {
 		if e, _ := out["error"].(string); e != "" {
 			return nil, fmt.Errorf("%s", e)
 		}
-		return nil, fmt.Errorf("面板返回失败（HTTP %d）", resp.StatusCode)
+		return nil, errors.New(trf("面板返回失败（HTTP %d）", resp.StatusCode))
 	}
 	data, _ := out["data"].(map[string]interface{})
 	if data == nil {
@@ -172,7 +182,7 @@ func (c *client) listNodes() ([]nodeRow, error) {
 		Data  json.RawMessage `json:"data"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return nil, fmt.Errorf("面板返回了解析不了的内容")
+		return nil, errors.New(tr("面板返回了解析不了的内容"))
 	}
 	if !out.OK {
 		return nil, fmt.Errorf("%s", out.Error)
@@ -185,7 +195,7 @@ func (c *client) listNodes() ([]nodeRow, error) {
 		Enabled  bool   `json:"enabled"`
 	}
 	if err := json.Unmarshal(out.Data, &rows); err != nil {
-		return nil, fmt.Errorf("节点列表解析失败：%v", err)
+		return nil, errors.New(trf("节点列表解析失败：%v", err))
 	}
 	var res []nodeRow
 	for _, r := range rows {
@@ -207,10 +217,10 @@ func (c *client) resolveNode(ident string) (nodeRow, error) {
 		}
 	}
 	if len(hits) == 0 {
-		return nodeRow{}, fmt.Errorf("找不到节点：%s", ident)
+		return nodeRow{}, errors.New(trf("找不到节点：%s", ident))
 	}
 	if len(hits) > 1 {
-		return nodeRow{}, fmt.Errorf("有多个节点匹配 %s，请用 id 或端口指定", ident)
+		return nodeRow{}, errors.New(trf("有多个节点匹配 %s，请用 id 或端口指定", ident))
 	}
 	return hits[0], nil
 }
@@ -243,7 +253,7 @@ func resolvePanelPort(dataDir string) int {
 // Run：argv[0] 是子命令。返回进程退出码。
 func Run(args []string) int {
 	if len(args) == 0 {
-		fmt.Println("用法：直接运行 sssingbox 进入交互菜单（节点、内核、面板信息、账号密码端口都在里面）。旧子命令仍可用：menu / node / status / sub / core / admin / login / version")
+		fmt.Println(tr("用法：直接运行 sssingbox 进入交互菜单（节点、内核、面板信息、账号密码端口都在里面）。旧子命令仍可用：menu / node / status / sub / core / admin / login / version"))
 		return 2
 	}
 	isNodeAdd := len(args) >= 2 && args[0] == "node" && args[1] == "add"
@@ -269,7 +279,7 @@ func Run(args []string) int {
 		} else if args[i] == "-port" && i+1 < len(args) && !isNodeAdd {
 			p, err := strconv.Atoi(args[i+1])
 			if err != nil || p < 1 || p > 65535 {
-				fmt.Println("错误：-port 必须是 1-65535 的数字")
+				fmt.Println(tr("错误：-port 必须是 1-65535 的数字"))
 				return 2
 			}
 			port = p
@@ -278,7 +288,7 @@ func Run(args []string) int {
 		} else if strings.HasPrefix(args[i], "-port=") && !isNodeAdd {
 			p, err := strconv.Atoi(strings.TrimPrefix(args[i], "-port="))
 			if err != nil || p < 1 || p > 65535 {
-				fmt.Println("错误：-port 必须是 1-65535 的数字")
+				fmt.Println(tr("错误：-port 必须是 1-65535 的数字"))
 				return 2
 			}
 			port = p
@@ -304,7 +314,7 @@ func Run(args []string) int {
 		if len(rest) > 0 && rest[0] == "reset" {
 			return runAdminReset(o)
 		}
-		fmt.Println("用法：sssingbox admin reset（重置面板管理员密码）")
+		fmt.Println(tr("用法：sssingbox admin reset（重置面板管理员密码）"))
 		return 2
 	case "core":
 		return runCore(o, rest)
@@ -314,7 +324,7 @@ func Run(args []string) int {
 		fmt.Printf("sssingbox %s\n", version.Version)
 		return 0
 	default:
-		fmt.Printf("未知子命令：%s\n用法：直接运行 sssingbox 进入交互菜单。旧子命令仍可用：menu / node / status / sub / core / admin / login / version\n", args[0])
+		fmt.Print(trf("未知子命令：%s\n用法：直接运行 sssingbox 进入交互菜单。旧子命令仍可用：menu / node / status / sub / core / admin / login / version\n", args[0]))
 		return 2
 	}
 }
@@ -322,17 +332,17 @@ func Run(args []string) int {
 func runStatus(o options) int {
 	c, err := newClient(o)
 	if err != nil {
-		fmt.Println("错误：", err)
+		fmt.Println(tr("错误："), err)
 		return 1
 	}
 	st, err := c.settings()
 	if err != nil {
-		fmt.Println("错误：", err)
+		fmt.Println(tr("错误："), err)
 		return 1
 	}
 	nodes, err := c.listNodes()
 	if err != nil {
-		fmt.Println("错误：", err)
+		fmt.Println(tr("错误："), err)
 		return 1
 	}
 	on := 0
@@ -345,25 +355,25 @@ func runStatus(o options) int {
 	if strings.Contains(host, ":") {
 		host = "[" + host + "]"
 	}
-	fmt.Printf("面板版本：%v\n面板地址：http://%s:%v/%s\n节点：%d 个（启用 %d 个）\n",
-		st["version"], host, st["panel_port"], panelPathSuffix(st), len(nodes), on)
+	fmt.Print(trf("面板版本：%v\n面板地址：http://%s:%v/%s\n节点：%d 个（启用 %d 个）\n",
+		st["version"], host, st["panel_port"], panelPathSuffix(st), len(nodes), on))
 	return 0
 }
 
 func runSub(o options) int {
 	c, err := newClient(o)
 	if err != nil {
-		fmt.Println("错误：", err)
+		fmt.Println(tr("错误："), err)
 		return 1
 	}
 	st, err := c.settings()
 	if err != nil {
-		fmt.Println("错误：", err)
+		fmt.Println(tr("错误："), err)
 		return 1
 	}
 	tok, _ := st["sub_token"].(string)
 	if tok == "" {
-		fmt.Println("订阅 token 为空，面板可能还没初始化完成")
+		fmt.Println(tr("订阅 token 为空，面板可能还没初始化完成"))
 		return 1
 	}
 	fmt.Printf("http://%v:%v/sub/%s\n", st["public_ip"], st["panel_port"], tok)
@@ -371,10 +381,10 @@ func runSub(o options) int {
 }
 
 func runLogin(o options) int {
-	user := prompt("面板账号：")
-	pass := readPassword("面板密码：")
+	user := prompt(tr("面板账号："))
+	pass := readPassword(tr("面板密码："))
 	if user == "" || pass == "" {
-		fmt.Println("账号密码不能为空")
+		fmt.Println(tr("账号密码不能为空"))
 		return 1
 	}
 	jar, _ := cookiejar.New(nil)
@@ -388,6 +398,7 @@ func runLogin(o options) int {
 		}
 		req, _ := http.NewRequest("POST", base+"/api/login", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Panel-Lang", i18n.Current())
 		resp, err := hc.Do(req)
 		if err != nil {
 			lastErr = err
@@ -401,87 +412,87 @@ func runLogin(o options) int {
 		resp.Body.Close()
 		if out.OK {
 			if err := saveCredentials(o.dataDir, credentials{Username: user, Password: pass}); err != nil {
-				fmt.Println("登录成功，但凭证文件保存失败：", err)
+				fmt.Println(tr("登录成功，但凭证文件保存失败："), err)
 				return 1
 			}
-			fmt.Println("登录成功，凭证已保存（仅 root 可读），以后 sssingbox 命令不用再输密码")
+			fmt.Println(tr("登录成功，凭证已保存（仅 root 可读），以后 sssingbox 命令不用再输密码"))
 			return 0
 		}
-		fmt.Println("登录失败：", out.Error)
+		fmt.Println(tr("登录失败："), out.Error)
 		return 1
 	}
-	fmt.Println("连不上本机面板：", lastErr)
+	fmt.Println(tr("连不上本机面板："), lastErr)
 	return 1
 }
 
 func runAdminReset(o options) int {
 	st, err := store.Open(filepath.Join(o.dataDir, "sssingbox.db"))
 	if err != nil {
-		fmt.Println("打开数据库失败：", err)
+		fmt.Println(tr("打开数据库失败："), err)
 		return 1
 	}
 	defer st.Close()
-	user := prompt("要重置的账号（留空用第一个管理员）：")
+	user := prompt(tr("要重置的账号（留空用第一个管理员）："))
 	if user == "" {
 		users := st.ListUsers()
 		if len(users) == 0 {
-			fmt.Println("库里没有账号，先在面板里创建管理员")
+			fmt.Println(tr("库里没有账号，先在面板里创建管理员"))
 			return 1
 		}
 		user = users[0]
 	}
 	if _, err := st.GetUser(user); err != nil {
-		fmt.Printf("账号 %s 不存在\n", user)
+		fmt.Print(trf("账号 %s 不存在\n", user))
 		return 1
 	}
-	p1 := readPassword("新密码：")
-	p2 := readPassword("再输一次：")
+	p1 := readPassword(tr("新密码："))
+	p2 := readPassword(tr("再输一次："))
 	if p1 == "" || p1 != p2 {
-		fmt.Println("两次密码不一致或为空")
+		fmt.Println(tr("两次密码不一致或为空"))
 		return 1
 	}
 	if len(p1) < 6 {
-		fmt.Println("新密码至少 6 位")
+		fmt.Println(tr("新密码至少 6 位"))
 		return 1
 	}
 	if len(p1) > 72 {
-		fmt.Println("新密码不能超过 72 字节")
+		fmt.Println(tr("新密码不能超过 72 字节"))
 		return 1
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(p1), bcrypt.DefaultCost)
 	if err != nil {
-		fmt.Println("密码生成失败：", err)
+		fmt.Println(tr("密码生成失败："), err)
 		return 1
 	}
 	if err := st.UpdatePassword(user, string(hash)); err != nil {
-		fmt.Println("密码更新失败：", err)
+		fmt.Println(tr("密码更新失败："), err)
 		return 1
 	}
 	_ = saveCredentials(o.dataDir, credentials{Username: user, Password: p1})
-	fmt.Println("密码已重置，CLI 凭证已同步更新（面板里已登录的会话不受影响）")
+	fmt.Println(tr("密码已重置，CLI 凭证已同步更新（面板里已登录的会话不受影响）"))
 	return 0
 }
 
 func runCore(o options, args []string) int {
 	if len(args) == 0 {
-		fmt.Println("用法：sssingbox core list | sssingbox core install <sing-box> [-version <tag>]（version 留空=最新版）")
+		fmt.Println(tr("用法：sssingbox core list | sssingbox core install <sing-box> [-version <tag>]（version 留空=最新版）"))
 		return 2
 	}
 	c, err := newClient(o)
 	if err != nil {
-		fmt.Println("错误：", err)
+		fmt.Println(tr("错误："), err)
 		return 1
 	}
 	switch args[0] {
 	case "list":
 		env, err := c.call("GET", "/api/cores", nil)
 		if err != nil {
-			fmt.Println("错误：", err)
+			fmt.Println(tr("错误："), err)
 			return 1
 		}
 		arr, _ := env["data"].([]interface{})
 		if len(arr) == 0 {
-			fmt.Println("没有内核信息")
+			fmt.Println(tr("没有内核信息"))
 			return 0
 		}
 		for _, item := range arr {
@@ -489,11 +500,11 @@ func runCore(o options, args []string) int {
 			if row == nil {
 				continue
 			}
-			state := "未安装"
+			state := tr("未安装")
 			if installed, _ := row["installed"].(bool); installed {
-				state = fmt.Sprintf("已安装 %v", row["version"])
+				state = trf("已安装 %v", row["version"])
 				if running, _ := row["running"].(bool); running {
-					state += "（运行中）"
+					state += tr("（运行中）")
 				}
 			}
 			fmt.Printf("%-10s %s\n", row["name"], state)
@@ -501,7 +512,7 @@ func runCore(o options, args []string) int {
 		return 0
 	case "install":
 		if len(args) < 2 {
-			fmt.Println("用法：sssingbox core install <sing-box> [-version <tag>]")
+			fmt.Println(tr("用法：sssingbox core install <sing-box> [-version <tag>]"))
 			return 2
 		}
 		name := args[1]
@@ -514,68 +525,68 @@ func runCore(o options, args []string) int {
 				ver = strings.TrimPrefix(args[i], "-version=")
 			}
 		}
-		fmt.Printf("正在安装 %s 内核（版本留空=最新版）…\n", name)
+		fmt.Print(trf("正在安装 %s 内核（版本留空=最新版）…\n", name))
 		data, err := c.call("POST", "/api/cores/"+name+"/install", map[string]interface{}{"version": ver})
 		if err != nil {
-			fmt.Println("安装失败：", err)
+			fmt.Println(tr("安装失败："), err)
 			return 1
 		}
-		fmt.Printf("已安装 %s %v\n", name, data["version"])
+		fmt.Print(trf("已安装 %s %v\n", name, data["version"]))
 		return 0
 	default:
-		fmt.Println("用法：sssingbox core list | sssingbox core install <sing-box> [-version <tag>]")
+		fmt.Println(tr("用法：sssingbox core list | sssingbox core install <sing-box> [-version <tag>]"))
 		return 2
 	}
 }
 
 func runNode(o options, args []string) int {
 	if len(args) == 0 {
-		fmt.Println("用法：sssingbox node list | sssingbox node add -protocol vless [-mode reality] [-port 0] | sssingbox node rm <id/端口/名字> | sssingbox node on|off <id/端口/名字>")
+		fmt.Println(tr("用法：sssingbox node list | sssingbox node add -protocol vless [-mode reality] [-port 0] | sssingbox node rm <id/端口/名字> | sssingbox node on|off <id/端口/名字>"))
 		return 2
 	}
 	switch args[0] {
 	case "list":
 		c, err := newClient(o)
 		if err != nil {
-			fmt.Println("错误：", err)
+			fmt.Println(tr("错误："), err)
 			return 1
 		}
 		nodes, err := c.listNodes()
 		if err != nil {
-			fmt.Println("错误：", err)
+			fmt.Println(tr("错误："), err)
 			return 1
 		}
 		if len(nodes) == 0 {
-			fmt.Println("还没有节点")
+			fmt.Println(tr("还没有节点"))
 			return 0
 		}
 		for _, n := range nodes {
-			state := "停用"
+			state := tr("停用")
 			if n.Enabled {
-				state = "启用"
+				state = tr("启用")
 			}
 			fmt.Printf("%-28s %-10s %-6d %s  %s\n", n.Name, n.Protocol, n.Port, state, n.ID)
 		}
 		return 0
 	case "add":
 		fs := flag.NewFlagSet("add", flag.ContinueOnError)
-		protocol := fs.String("protocol", "", "协议：vless/hy2/vmess/ss/socks/http/trojan/wireguard/tuic/anytls/naive/snell/shadowtls")
-		port := fs.Int("port", 0, "端口（0=自动分配）")
-		name := fs.String("name", "", "节点名（留空自动）")
-		sni := fs.String("sni", "", "SNI/域名（留空自动）")
-		mode := fs.String("mode", "", "传输方式（vless: reality/ws/h2/httpupgrade；vmess: tcp/cf/http/quic/h2/httpupgrade；trojan: reality/cf/h2/httpupgrade）")
-		path := fs.String("path", "", "路径（TLS 档留空自动生成）")
-		method := fs.String("method", "2022-blake3-aes-128-gcm", "SS 加密方式")
-		cert := fs.String("cert", "", "Naive 证书文件路径")
-		key := fs.String("key", "", "Naive 密钥文件路径")
-		ver := fs.Int("version", 5, "Snell 版本（5 或 6，默认 5）")
-		obfs := fs.String("obfs", "http", "Snell v5 混淆（http 或 none）")
-		handshake := fs.String("handshake", "", "ShadowTLS 握手站域名（留空默认 gateway.icloud.com）")
+		protocol := fs.String("protocol", "", tr("协议：vless/hy2/vmess/ss/socks/http/trojan/wireguard/tuic/anytls/naive/snell/shadowtls"))
+		port := fs.Int("port", 0, tr("端口（0=自动分配）"))
+		name := fs.String("name", "", tr("节点名（留空自动）"))
+		sni := fs.String("sni", "", tr("SNI/域名（留空自动）"))
+		mode := fs.String("mode", "", tr("传输方式（vless: reality/ws/h2/httpupgrade；vmess: tcp/cf/http/quic/h2/httpupgrade；trojan: reality/cf/h2/httpupgrade）"))
+		path := fs.String("path", "", tr("路径（TLS 档留空自动生成）"))
+		method := fs.String("method", "2022-blake3-aes-128-gcm", tr("SS 加密方式"))
+		cert := fs.String("cert", "", tr("Naive 证书文件路径"))
+		key := fs.String("key", "", tr("Naive 密钥文件路径"))
+		ver := fs.Int("version", 5, tr("Snell 版本（5 或 6，默认 5）"))
+		obfs := fs.String("obfs", "http", tr("Snell v5 混淆（http 或 none）"))
+		handshake := fs.String("handshake", "", tr("ShadowTLS 握手站域名（留空默认 gateway.icloud.com）"))
 		if err := fs.Parse(args[1:]); err != nil {
 			return 2
 		}
 		if *protocol == "" {
-			fmt.Println("请用 -protocol 指定协议")
+			fmt.Println(tr("请用 -protocol 指定协议"))
 			return 2
 		}
 		adv := map[string]interface{}{}
@@ -606,88 +617,88 @@ func runNode(o options, args []string) int {
 		}
 		c, err := newClient(o)
 		if err != nil {
-			fmt.Println("错误：", err)
+			fmt.Println(tr("错误："), err)
 			return 1
 		}
 		data, err := c.call("POST", "/api/inbounds", createPayload(*protocol, *port, *name, *sni, adv))
 		if err != nil {
-			fmt.Println("创建失败：", err)
-			if strings.Contains(err.Error(), "内核还没安装") {
-				fmt.Printf("先装内核再创建：sssingbox core install sing-box\n")
+			fmt.Println(tr("创建失败："), err)
+			if strings.Contains(err.Error(), tr("内核还没安装")) {
+				fmt.Print(tr("先装内核再创建：sssingbox core install sing-box\n"))
 			}
 			return 1
 		}
 		inb, _ := data["inbound"].(map[string]interface{})
 		id, _ := inb["id"].(string)
-		fmt.Printf("已创建：%v（端口 %v）\n链接：%v\n", inb["name"], inb["port"], data["link"])
+		fmt.Print(trf("已创建：%v（端口 %v）\n链接：%v\n", inb["name"], inb["port"], data["link"]))
 		if l6, _ := data["link6"].(string); l6 != "" {
-			fmt.Printf("IPv6 链接：%v\n", l6)
+			fmt.Print(trf("IPv6 链接：%v\n", l6))
 		}
 		if *protocol == "naive" {
 			if *cert != "" && *key != "" {
 				cb, err1 := os.ReadFile(*cert)
 				kb, err2 := os.ReadFile(*key)
 				if err1 != nil || err2 != nil {
-					fmt.Println("证书文件读不到，建好后请在面板里上传证书")
+					fmt.Println(tr("证书文件读不到，建好后请在面板里上传证书"))
 				} else if _, err := c.call("POST", "/api/inbounds/"+id+"/cert", map[string]string{"cert": string(cb), "key": string(kb)}); err != nil {
-					fmt.Println("证书上传失败：", err)
+					fmt.Println(tr("证书上传失败："), err)
 				} else {
-					fmt.Println("证书已上传，节点已生效")
+					fmt.Println(tr("证书已上传，节点已生效"))
 				}
 			} else {
-				fmt.Println("提醒：Naive 需要 CA 证书，建好后请在面板节点菜单里上传证书，或创建时加 -cert/-key")
+				fmt.Println(tr("提醒：Naive 需要 CA 证书，建好后请在面板节点菜单里上传证书，或创建时加 -cert/-key"))
 			}
 		}
 		return 0
 	case "rm":
 		if len(args) < 2 {
-			fmt.Println("用法：sssingbox node rm <id/端口/名字>")
+			fmt.Println(tr("用法：sssingbox node rm <id/端口/名字>"))
 			return 2
 		}
 		c, err := newClient(o)
 		if err != nil {
-			fmt.Println("错误：", err)
+			fmt.Println(tr("错误："), err)
 			return 1
 		}
 		n, err := c.resolveNode(args[1])
 		if err != nil {
-			fmt.Println("错误：", err)
+			fmt.Println(tr("错误："), err)
 			return 1
 		}
-		if !confirm(fmt.Sprintf("确认删除节点 %s（%s:%d）？", n.Name, n.Protocol, n.Port)) {
-			fmt.Println("已取消")
+		if !confirm(trf("确认删除节点 %s（%s:%d）？", n.Name, n.Protocol, n.Port)) {
+			fmt.Println(tr("已取消"))
 			return 0
 		}
 		if _, err := c.call("DELETE", "/api/inbounds/"+n.ID, nil); err != nil {
-			fmt.Println("删除失败：", err)
+			fmt.Println(tr("删除失败："), err)
 			return 1
 		}
-		fmt.Println("已删除")
+		fmt.Println(tr("已删除"))
 		return 0
 	case "on", "off":
 		if len(args) < 2 {
-			fmt.Println("用法：sssingbox node on|off <id/端口/名字>")
+			fmt.Println(tr("用法：sssingbox node on|off <id/端口/名字>"))
 			return 2
 		}
 		c, err := newClient(o)
 		if err != nil {
-			fmt.Println("错误：", err)
+			fmt.Println(tr("错误："), err)
 			return 1
 		}
 		n, err := c.resolveNode(args[1])
 		if err != nil {
-			fmt.Println("错误：", err)
+			fmt.Println(tr("错误："), err)
 			return 1
 		}
 		enabled := args[0] == "on"
 		if _, err := c.call("PUT", "/api/inbounds/"+n.ID, map[string]interface{}{"enabled": enabled}); err != nil {
-			fmt.Println("操作失败：", err)
+			fmt.Println(tr("操作失败："), err)
 			return 1
 		}
-		fmt.Println("已", map[bool]string{true: "启用", false: "停用"}[enabled])
+		fmt.Println(tr("已"), map[bool]string{true: tr("启用"), false: tr("停用")}[enabled])
 		return 0
 	default:
-		fmt.Println("用法：sssingbox node list | sssingbox node add -protocol vless | sssingbox node rm <id/端口/名字> | sssingbox node on|off <id/端口/名字>")
+		fmt.Println(tr("用法：sssingbox node list | sssingbox node add -protocol vless | sssingbox node rm <id/端口/名字> | sssingbox node on|off <id/端口/名字>"))
 		return 2
 	}
 }

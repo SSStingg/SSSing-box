@@ -1,8 +1,8 @@
-[English](README.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [한국어](README.ko.md) | [Русский](README.ru.md) | [فارسی](README.fa.md) | [Türkçe](README.tr.md) | [မြန်မာ](README.my.md) | [Tiếng Việt](README.vi.md) | [Español](README.es.md) | [Français](README.fr.md) | [日本語](README.ja.md) | [العربية](README.ar.md) | [हिन्दी](README.hi.md) | [Bahasa Indonesia](README.id.md) | [ไทย](README.th.md)
 
 # SSSing-box
 
-单页面代理面板（SingBox 极简代理面板）：一个页面管全部节点，基于 sing-box 内核，支持 13 种协议。
+单页面代理面板（SingBox 极简代理面板）：一个页面管全部节点，基于 sing-box 内核，支持 13 种协议，面板界面支持 16 种语言。
 
 **预设最佳配置，一键安装，一键配置，一键链式分流，极简。** 节点默认就是最优档位（VLESS + Reality + TCP + xtls-rprx-vision 等），不用一个个参数调；装完就能用，不用再配。
 
@@ -28,6 +28,10 @@ curl -fsSL https://raw.githubusercontent.com/SSStingg/SSSing-box/main/install.sh
 VLESS、Hysteria2、VMess、Shadowsocks、SOCKS5、HTTP、Trojan、WireGuard、TUIC、AnyTLS、Naive、Snell、ShadowTLS（含 Reality / WS / H2 / HTTPUpgrade / CF 等搭建方式）。
 
 订阅分三种格式：默认链接列表，`?format=singbox` 给 Hiddify / sing-box / Karing 的 JSON，`?format=clash` 给 mihomo 的 YAML；ShadowTLS 也有单行 shadowtls:// 链接（可直接粘贴到另一台面板做 B 节点），WireGuard 仅在 Sing-box JSON 与 Clash YAML 中下发。
+
+## 多语言
+
+面板支持 16 种语言：简体中文、繁体中文、英文、韩语、俄语、波斯语、土耳其语、缅甸语、越南语、西班牙语、法语、日语、阿拉伯语、印地语、印尼语、泰语。默认跟随浏览器语言，也可在登录页、初始化页和设置页手动切换并记住选择；波斯语、阿拉伯语为完整的从右到左布局。SSH 菜单支持同样的 16 种语言，install.sh 提供中英双语。
 
 ## SSH 菜单
 

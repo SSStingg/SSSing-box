@@ -7,20 +7,21 @@
 <link rel="icon" type="image/svg+xml" href="__PANEL_BASE__/favicon.svg?v=__APP_VERSION__">
 <link rel="stylesheet" href="__PANEL_BASE__/style.css?v=__APP_VERSION__">
 <link rel="preload" as="script" href="__PANEL_BASE__/app.js?v=__APP_VERSION__">
-<script>window.PANEL_BASE = "__PANEL_BASE__";
+<script>window.PANEL_BASE = "__PANEL_BASE__"; window.APP_VERSION = "__APP_VERSION__";</script>
+<script src="__PANEL_BASE__/i18n.js?v=__APP_VERSION__"></script>
+<script>
 // 登录/创建/验证按钮的即时反馈：写在 index 内联脚本里，点击当帧就变「登录中…」+转圈并禁用，
 // 不依赖 app.js 是否已加载完/是否吃到旧缓存；app.js 还没到就等它到了再执行，绝不点了没反应。
 window.authClick = function(btn, busyText, fnName){
   if (!btn || btn.disabled) return;
-  if (!btn.dataset.label) btn.dataset.label = btn.textContent;
   btn.disabled = true;
-  btn.innerHTML = '<span class="btn-spin"></span>' + busyText;
+  btn.innerHTML = '<span class="btn-spin"></span>' + (window.T ? T(busyText) : busyText);
   var run = function(){ if (typeof window[fnName] === 'function'){ window[fnName](); return true; } return false; };
   if (run()) return;
   var n = 0;
   var t = setInterval(function(){
     if (run()){ clearInterval(t); return; }
-    if (++n > 100){ clearInterval(t); btn.disabled = false; btn.textContent = btn.dataset.label; }
+    if (++n > 100){ clearInterval(t); btn.disabled = false; if (btn.dataset.i18nLabel && window.T) btn.textContent = T(btn.dataset.i18nLabel); }
   }, 100);
 };
 </script>
@@ -30,13 +31,14 @@ window.authClick = function(btn, busyText, fnName){
 <!-- first-run setup -->
 <div id="setupView" class="login-wrap" style="display:none">
   <div class="login-card">
+    <div style="display:flex;justify-content:flex-end;margin-bottom:8px"><select class="lang-select" aria-label="Language" onchange="setPanelLang(this.value)"></select></div>
     <div class="logo-mark"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 7.5 C17.5 5.8 15.2 4.5 12.5 4.5 C9.8 4.5 7.8 6 7.8 8.2 C7.8 10.6 10.2 11.2 12.5 11.8 C14.8 12.4 17.2 13 17.2 15.4 C17.2 17.9 15 19.5 12.2 19.5 C9.4 19.5 7.4 18.4 7 16.6"/></svg></div>
     <h1>欢迎使用 SSSing-box</h1>
     <p>首次打开，请初始化管理员账号（用户名已随机生成，可自定义）</p>
     <div class="field"><label>用户名</label><input id="setupUser" autocomplete="username"></div>
     <div class="field"><label>密码（至少 6 位）</label><input id="setupPass" type="password" autocomplete="new-password"></div>
     <div class="field"><label>确认密码</label><input id="setupPass2" type="password" autocomplete="new-password"></div>
-    <button class="btn" id="setupBtn" style="width:100%;margin-top:4px" onclick="authClick(this,'创建中…','doSetup')">创建管理员并进入</button>
+    <button class="btn" id="setupBtn" data-i18n-label="创建管理员并进入" style="width:100%;margin-top:4px" onclick="authClick(this,'创建中…','doSetup')">创建管理员并进入</button>
     <div class="err" id="setupErr"></div>
   </div>
 </div>
@@ -44,16 +46,17 @@ window.authClick = function(btn, busyText, fnName){
 <!-- login -->
 <div id="loginView" class="login-wrap" style="display:none">
   <div class="login-card">
+    <div style="display:flex;justify-content:flex-end;margin-bottom:8px"><select class="lang-select" aria-label="Language" onchange="setPanelLang(this.value)"></select></div>
     <div class="logo-mark"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 7.5 C17.5 5.8 15.2 4.5 12.5 4.5 C9.8 4.5 7.8 6 7.8 8.2 C7.8 10.6 10.2 11.2 12.5 11.8 C14.8 12.4 17.2 13 17.2 15.4 C17.2 17.9 15 19.5 12.2 19.5 C9.4 19.5 7.4 18.4 7 16.6"/></svg></div>
     <h1>SSSing-box</h1>
     <p>新一代轻量级多协议代理控制台</p>
     <div class="field"><label>管理员账号</label><input id="loginUser" autocomplete="username" placeholder="请输入账号"></div>
     <div class="field"><label>登录密码</label><input id="loginPass" type="password" autocomplete="current-password" placeholder="请输入密码"></div>
     <div class="field" style="display:flex;align-items:center"><label style="display:inline-flex;align-items:center;gap:8px;margin:0;cursor:pointer;font-weight:500;color:var(--txt-muted)"><input type="checkbox" id="loginRemember" checked> 保持登录状态（30 天）</label></div>
-    <button class="btn" id="loginBtn" style="width:100%" onclick="authClick(this,'登录中…','doLogin')">进入控制台</button>
+    <button class="btn" id="loginBtn" data-i18n-label="进入控制台" style="width:100%" onclick="authClick(this,'登录中…','doLogin')">进入控制台</button>
     <div id="login2faWrap" style="display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--line-subtle)">
       <div class="field"><label>二次验证动态码</label><input id="login2fa" inputmode="numeric" autocomplete="one-time-code" placeholder="6 位动态码或恢复码"></div>
-      <button class="btn" id="login2faBtn" style="width:100%" onclick="authClick(this,'验证中…','doLogin2fa')">验证并登录</button>
+      <button class="btn" id="login2faBtn" data-i18n-label="验证并登录" style="width:100%" onclick="authClick(this,'验证中…','doLogin2fa')">验证并登录</button>
     </div>
     <div class="err" id="loginErr"></div>
   </div>
@@ -145,10 +148,10 @@ window.authClick = function(btn, busyText, fnName){
       <div class="card">
         <h3>本地入站节点 <span class="sub" id="localSub"></span></h3>
         <div class="mini-head">
-          <span style="width:32px"></span><span style="width:44px">状态</span>
-          <span style="flex:1">节点详情</span><span style="width:78px">监听端口</span>
-          <span style="width:92px">协议栈</span><span class="hide-m" style="width:155px">今日流量</span>
-          <span class="hide-m" style="width:155px">累计流量</span>
+          <span style="width:32px"></span><span style="width:72px">状态</span>
+          <span style="flex:1">节点详情</span><span style="width:108px">监听端口</span>
+          <span style="width:110px">协议栈</span><span class="hide-m" style="width:124px">今日流量</span>
+          <span class="hide-m" style="width:112px">累计流量</span>
         </div>
         <div id="localRows"></div>
       </div>
@@ -170,12 +173,20 @@ window.authClick = function(btn, busyText, fnName){
     <div id="view-settings" class="view">
       <div class="cols2">
       <div class="card">
+        <h3>界面语言</h3>
+        <div class="form-grid">
+          <div><label>语言</label><select class="lang-select" style="width:100%" onchange="setPanelLang(this.value)"></select></div>
+        </div>
+        <div class="hint">选择面板显示语言，立即生效并记住。</div>
+      </div>
+
+      <div class="card">
         <h3>版本与在线更新</h3>
         <div class="form-grid">
           <div><label>当前运行版本</label><input id="updCur" readonly></div>
           <div><label>最新发布版本</label><input id="updLatest" readonly></div>
           <div><label>上次检查时间</label><input id="updChecked" readonly></div>
-          <div style="display:flex;align-items:flex-end;gap:8px"><button class="btn ghost small" id="updCheckBtn" onclick="checkUpdate()">检查更新</button><button class="btn small" id="updApplyBtn" onclick="applyUpdate()" disabled>更新到最新版</button></div>
+          <div class="upd-btns"><button class="btn ghost small" id="updCheckBtn" onclick="checkUpdate()">检查更新</button><button class="btn small" id="updApplyBtn" onclick="applyUpdate()" disabled>更新到最新版</button></div>
         </div>
         <div class="hint" id="updMsg">打开面板设置时自动检查一次；更新需手动触发，不会自动覆盖。更新后面板将自动重启并要求重新登录。</div>
       </div>

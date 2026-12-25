@@ -2,6 +2,13 @@
 
 # Changelog
 
+## 1.0.5 (2026-12-25)
+
+- Multilingual panel: 16 languages — Simplified Chinese, Traditional Chinese, English, Korean, Russian, Persian, Turkish, Burmese, Vietnamese, Spanish, French, Japanese, Arabic, Hindi, Indonesian and Thai. The panel follows the browser language by default; switch manually on the login, first-run setup or settings page and the choice is remembered. Missing translations fall back to English, then Simplified Chinese. API error messages are localized too; user data (node names, remarks) is never translated or altered.
+- Full right-to-left layout for Persian and Arabic across the whole panel, including the login page, node tables, forms, chain routing and the domain list editor.
+- The SSH menu supports the same 16 languages; install.sh is available in Chinese and English.
+- Fixes found during multilingual testing: placeholder argument order in 69 translated messages, subscription token reset reporting failure after actually rotating the token, and HTML entities showing literally in the domain editor placeholder.
+
 ## 1.0.4 (2026-12-24)
 
 - Chain split domain list editor: the list now opens in a large editor with search, line numbers and an A-Z index; an "auto sort" toggle (off by default) sorts and dedupes on open and on save (symbols, then digits, then letters), while off keeps the original order and `# category` comment lines. Exact-domain mode: ticking it marks selected lines with `=` so only that exact domain is routed and subdomains are not; unticked lines keep suffix coverage (the domain plus all subdomains). Both modes can mix in one group and are verified with real traffic.

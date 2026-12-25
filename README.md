@@ -1,10 +1,10 @@
-[简体中文](README.zh-CN.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [한국어](README.ko.md) | [Русский](README.ru.md) | [فارسی](README.fa.md) | [Türkçe](README.tr.md) | [မြန်မာ](README.my.md) | [Tiếng Việt](README.vi.md) | [Español](README.es.md) | [Français](README.fr.md) | [日本語](README.ja.md) | [العربية](README.ar.md) | [हिन्दी](README.hi.md) | [Bahasa Indonesia](README.id.md) | [ไทย](README.th.md)
 
 # SSSing-box
 
 SSSing-box is a self-hosted, single-page sing-box proxy panel: manage all your proxy nodes from one page. One-click install, one-click setup, minimal by design — nodes ship with optimal presets (VLESS + Reality + TCP + xtls-rprx-vision and more), so there is nothing to tune by hand. Install it and it just works.
 
-Built on the sing-box core, it supports 13 protocols, one-click chain routing (multi-hop proxy chaining), and subscriptions for sing-box clients (Hiddify, sing-box, Karing) and Clash / Mihomo.
+Built on the sing-box core, it supports 13 protocols, one-click chain routing (multi-hop proxy chaining), and subscriptions for sing-box clients (Hiddify, sing-box, Karing) and Clash / Mihomo. The panel interface is available in 16 languages.
 
 ## One-click install
 
@@ -28,6 +28,10 @@ One A node (entry) with multiple B nodes (B1 / B2 / B3, plus an optional fallbac
 VLESS, Hysteria2, VMess, Shadowsocks, SOCKS5, HTTP, Trojan, WireGuard, TUIC, AnyTLS, Naive, Snell, ShadowTLS (with Reality / WS / H2 / HTTPUpgrade / Cloudflare and other transports).
 
 Subscriptions come in three formats: a plain link list by default, `?format=singbox` for a sing-box JSON (Hiddify / sing-box / Karing), and `?format=clash` for a Mihomo YAML. ShadowTLS also has a single-line `shadowtls://` link (paste it into another panel as a B node). WireGuard is only served in the sing-box JSON and Clash YAML.
+
+## Languages
+
+The panel supports 16 languages: Simplified Chinese, Traditional Chinese, English, Korean, Russian, Persian, Turkish, Burmese, Vietnamese, Spanish, French, Japanese, Arabic, Hindi, Indonesian and Thai. It follows your browser language by default; you can switch manually on the login, first-run setup and settings pages, and the choice is remembered. Persian and Arabic use a full right-to-left layout. The SSH menu supports the same 16 languages; install.sh is available in Chinese and English.
 
 ## SSH menu
 

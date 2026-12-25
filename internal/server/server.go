@@ -520,7 +520,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/api/settings/2fa/disable", auth(s.mutating(s.handle2FADisable)))
 	mux.HandleFunc("/api/settings/2fa/reset", auth(s.mutating(s.handle2FAReset)))
 	mux.HandleFunc("/api/settings/2fa/downgrade", auth(s.mutating(s.handle2FADowngrade)))
-	return s.panelPathGate(mux)
+	return i18nMiddleware(s.panelPathGate(mux))
 }
 
 // gzipBytes：静态文件 gzip 结果缓存（文件随二进制固定，进程内只压一次）。
@@ -568,7 +568,7 @@ func acceptsGzip(r *http.Request) bool {
 func (s *Server) assetVersion() string {
 	s.assetVerOnce.Do(func() {
 		h := sha256.New()
-		for _, name := range []string{"app.js", "style.css", "favicon.svg"} {
+		for _, name := range []string{"app.js", "i18n.js", "style.css", "favicon.svg", "i18n/zh-TW.js", "i18n/en.js", "i18n/ko.js", "i18n/ru.js", "i18n/fa.js", "i18n/tr.js", "i18n/my.js", "i18n/vi.js", "i18n/es.js", "i18n/fr.js", "i18n/ja.js", "i18n/ar.js", "i18n/hi.js", "i18n/id.js", "i18n/th.js"} {
 			if f, err := s.webFS.Open(name); err == nil {
 				io.Copy(h, f)
 				f.Close()

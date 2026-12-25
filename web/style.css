@@ -176,7 +176,8 @@ label {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--txt-secondary);
-  margin: 0 0 6px 2px;
+  margin: 0 0 6px;
+  margin-inline-start: 2px;
   letter-spacing: 0.01em;
 }
 
@@ -276,7 +277,7 @@ label {
 }
 
 .nav-right {
-  margin-left: auto;
+  margin-inline-start: auto;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -445,7 +446,7 @@ label {
 .traffic-scroll {
   max-height: 240px;
   overflow-y: auto;
-  padding-right: 4px;
+  padding-inline-end: 4px;
 }
 
 .scroll-more {
@@ -551,8 +552,8 @@ label {
 .sys-info {
   flex: none;
   width: 245px;
-  border-left: 1px solid var(--line-subtle);
-  padding-left: 24px;
+  border-inline-start: 1px solid var(--line-subtle);
+  padding-inline-start: 24px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -568,7 +569,7 @@ label {
 .sys-info b {
   color: var(--txt-main);
   font-weight: 600;
-  text-align: right;
+  text-align: end;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
@@ -597,7 +598,7 @@ label {
   }
   .sys-info {
     width: 100%;
-    border-left: 0;
+    border-inline-start: 0;
     border-top: 1px solid var(--line-subtle);
     padding: 16px 0 0;
   }
@@ -617,7 +618,7 @@ label {
 .kv b {
   color: var(--txt-main);
   font-weight: 700;
-  margin-left: 4px;
+  margin-inline-start: 4px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -644,6 +645,7 @@ label {
   align-items: center;
   justify-content: center;
   gap: 6px;
+  white-space: nowrap;
 }
 
 .btn:hover {
@@ -799,7 +801,7 @@ label {
   white-space: normal;
 }
 .row .nums {
-  text-align: right;
+  text-align: end;
   font-size: 12px;
   color: var(--txt-muted);
   line-height: 1.65;
@@ -832,12 +834,12 @@ label {
 
 .mini-head {
   display: flex;
+  align-items: baseline;
   gap: 10px;
   padding: 0 10px 10px;
   font-size: 12px;
   font-weight: 600;
   color: var(--txt-muted);
-  text-transform: uppercase;
   letter-spacing: 0.04em;
   border-bottom: 1px solid var(--line-subtle);
 }
@@ -845,7 +847,7 @@ label {
 /* 节点行（3x-ui 风格增强版） */
 .nrow {
   display: grid;
-  grid-template-columns: 32px 44px minmax(0, 1fr) 78px 92px 155px 155px;
+  grid-template-columns: 32px 44px minmax(0, 1fr) 78px 110px 150px 120px;
   gap: 10px;
   align-items: center;
   padding: 14px 10px;
@@ -938,7 +940,7 @@ label {
   align-items: center;
   gap: 10px;
   width: 100%;
-  text-align: left;
+  text-align: start;
   border: 0;
   background: transparent;
   padding: 9px 12px;
@@ -1017,7 +1019,7 @@ label {
     flex: 1 1 calc(100% - 24px);
   }
   .row .nums {
-    margin-left: auto;
+    margin-inline-start: auto;
   }
 }
 
@@ -1080,7 +1082,7 @@ label {
 .tabs button .tab-star {
   position: absolute;
   top: 2px;
-  right: 5px;
+  inset-inline-end: 5px;
   font-size: 10px;
   line-height: 1;
   color: var(--amber);
@@ -1187,7 +1189,7 @@ details.adv .form-grid {
   content: "";
   position: absolute;
   top: 2px;
-  left: 2px;
+  inset-inline-start: 2px;
   width: 20px;
   height: 20px;
   border-radius: 50%;
@@ -1292,7 +1294,7 @@ details.adv .form-grid {
 
 .tag-pre {
   display: inline-block;
-  margin-left: 6px;
+  margin-inline-start: 6px;
   padding: 2px 7px;
   border-radius: 6px;
   background: var(--amber-bg);
@@ -1313,7 +1315,7 @@ details.adv .form-grid {
 .ver-list button {
   display: block;
   width: 100%;
-  text-align: left;
+  text-align: start;
   border: 0;
   border-bottom: 1px solid var(--line-subtle);
   background: transparent;
@@ -1329,7 +1331,7 @@ details.adv .form-grid {
 .ver-list button:hover {
   background: var(--primary-light);
   color: var(--primary);
-  padding-left: 20px;
+  padding-inline-start: 20px;
 }
 .ver-list button.sel {
   background: var(--primary-light);
@@ -1446,7 +1448,7 @@ pre.log {
 }
 
 .login-card .field {
-  text-align: left;
+  text-align: start;
   margin-bottom: 16px;
 }
 
@@ -1506,3 +1508,59 @@ pre.log {
   flex: none;
 }
 @keyframes btn-spin { to { transform: rotate(360deg); } }
+
+/* 语言选择器 */
+.lang-select {
+  padding: 6px 10px;
+  border: 1px solid var(--line-subtle, #e2e8f0);
+  border-radius: 10px;
+  background: var(--card-bg, #fff);
+  color: var(--txt-primary, #0f172a);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.mini-head > span { white-space: normal; overflow: visible; min-width: 0; flex: none; line-height: 1.35; }
+.mini-head > span[style*="flex:1"] { flex: 1 1 0; }
+.upd-btns { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+.core-actions { flex: 0 1 auto; margin-inline-start: auto; min-width: 0; display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.core-row { flex-wrap: wrap; justify-content: space-between; }
+.core-row .grow { flex: 1 1 250px; min-width: 0; }
+.card h3 { flex-wrap: wrap; row-gap: 4px; }
+.card h3 .sub { text-align: end; margin-inline-start: auto; }
+/* RTL（波斯语/阿拉伯语）：布局靠 flex/grid 自动镜像 + 上面的逻辑属性；
+   这里只处理方向性内容：LTR 值隔离、输入框方向、开关/箭头翻转、编辑器保持 LTR */
+.ltr { direction: ltr; unicode-bidi: isolate; }
+bdi { unicode-bidi: isolate; }
+.badge, .mono, pre.log { direction: ltr; unicode-bidi: isolate; }
+pre.log { text-align: left; }
+.ring .num, #capMem, #capSwap, #capDisk, #kvLoad, #kvPanelMem, .ip-copy,
+#rtUp, #rtDown, #rtTcp, #rtUdp, #totToday, #totMonth, #totAll,
+.row .nums b, .nrow .cell b {
+  direction: ltr; unicode-bidi: isolate;
+}
+.ip-copy { text-align: left; word-break: normal; overflow-wrap: normal; font-size: 12.5px; }
+.ping, .toast, .modal .msg, .err { unicode-bidi: plaintext; }
+.hint a, .modal a { direction: ltr; unicode-bidi: isolate; }
+.row .s2 { direction: ltr; unicode-bidi: isolate; }
+.link-ltr { direction: ltr; unicode-bidi: isolate; text-align: left; }
+.ver-list button { direction: ltr; text-align: left; }
+.de-body { direction: ltr; }
+.de-match { direction: ltr; unicode-bidi: isolate; }
+[dir="rtl"] .row .s2 { text-align: right; }
+[dir="rtl"] .flow-arrow { display: inline-block; transform: scaleX(-1); }
+[dir="rtl"] .switch:checked:after { transform: translateX(-18px); }
+[dir="rtl"] .dropdown button:hover { transform: translateX(-2px); }
+/* 输入内容多为账号/密码/端口/路径/域名/链接/密钥：RTL 下也 LTR 靠左，标签靠右对齐版式 */
+[dir="rtl"] input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+[dir="rtl"] textarea {
+  direction: ltr;
+  text-align: left;
+}
+[dir="rtl"] input:not([type="checkbox"]):not([type="radio"]):not([type="file"])::placeholder,
+[dir="rtl"] textarea::placeholder {
+  text-align: left;
+}
+[dir="rtl"] .login-card input:not([type="checkbox"]):not([type="radio"]):not([type="file"])::placeholder,
+[dir="rtl"] input#deSearch:not([type="checkbox"])::placeholder { text-align: right; }
+[dir="rtl"] select { text-align: start; }

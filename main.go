@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"sssingbox/internal/cli"
+	"sssingbox/internal/i18n"
 	"sssingbox/internal/server"
 	"sssingbox/internal/stats"
 	"sssingbox/internal/store"
@@ -38,9 +39,9 @@ func main() {
 			os.Exit(cli.Run(os.Args[1:]))
 		}
 	}
-	dataDir := flag.String("data", "/var/lib/sssingbox", "数据目录")
-	port := flag.Int("port", 18081, "面板端口")
-	showVersion := flag.Bool("version", false, "打印面板版本号并退出")
+	dataDir := flag.String("data", "/var/lib/sssingbox", i18n.Tr("数据目录"))
+	port := flag.Int("port", 18081, i18n.Tr("面板端口"))
+	showVersion := flag.Bool("version", false, i18n.Tr("打印面板版本号并退出"))
 	flag.Parse()
 
 	if *showVersion {
@@ -69,23 +70,23 @@ func main() {
 	// panel is opened with zero users, the setup page asks for a username
 	// and password (twice) and creates the first admin there.
 	if st.UserCount() == 0 {
-		fmt.Println("sssingbox首次启动：还没有管理员，首次打开面板时请设置账号密码")
+		fmt.Println(i18n.Tr("sssingbox首次启动：还没有管理员，首次打开面板时请设置账号密码"))
 	}
 	if tok, err := st.GetSettingErr("sub_token"); err != nil {
 		// 读失败时绝不生成新 token 覆盖：DB 抖动一次就会让已发出的订阅全失效。
-		fmt.Printf("启动警告：订阅 token 读取失败（%v），本次不覆盖旧 token\n", err)
+		fmt.Print(i18n.Trf("启动警告：订阅 token 读取失败（%v），本次不覆盖旧 token\n", err))
 	} else if tok == "" {
 		if err := st.SetSetting("sub_token", randHex(12)); err != nil {
-			fmt.Printf("启动警告：订阅 token 写入失败（%v），本次启动订阅不可用\n", err)
+			fmt.Print(i18n.Trf("启动警告：订阅 token 写入失败（%v），本次启动订阅不可用\n", err))
 		}
 	}
 	if err := st.SetSetting("panel_port", fmt.Sprintf("%d", *port)); err != nil {
-		fmt.Printf("启动警告：面板端口记录失败（%v），建议端口功能可能不准\n", err)
+		fmt.Print(i18n.Trf("启动警告：面板端口记录失败（%v），建议端口功能可能不准\n", err))
 	}
 
 	// restore configs + start cores
 	if err := app.ApplyAll(); err != nil {
-		fmt.Printf("启动恢复警告：%v\n", err)
+		fmt.Print(i18n.Trf("启动恢复警告：%v\n", err))
 	}
 
 	sub, _ := fs.Sub(webFS, "web")
@@ -116,11 +117,11 @@ func main() {
 		// 启动失败（首次监听就失败）：尝试回滚到更新前的旧版再退出，
 		// 让 systemd 重启后跑回旧版。没有 .bak 时（不是更新后的启动）
 		// Restore 是空操作，直接报错退出。
-		fmt.Printf("面板启动失败：%v\n", err)
+		fmt.Print(i18n.Trf("面板启动失败：%v\n", err))
 		rollbackExe()
 		os.Exit(1)
 	}
-	fmt.Println("正在停止面板与内核…")
+	fmt.Println(i18n.Tr("正在停止面板与内核…"))
 	// 停核封顶 30 秒：单个僵进程不能把面板退出无限期卡住；
 	// 超时则直接退出，残留进程由系统回收（面板重启时会重新接管）。
 	stopped := make(chan struct{})
@@ -131,7 +132,7 @@ func main() {
 	select {
 	case <-stopped:
 	case <-time.After(30 * time.Second):
-		fmt.Println("停止超时，强制退出")
+		fmt.Println(i18n.Tr("停止超时，强制退出"))
 	}
 	srv.Shutdown()
 }
@@ -159,7 +160,7 @@ func stdinIsTerminal() bool {
 }
 
 func fatal(err error) {
-	fmt.Fprintln(os.Stderr, "错误：", err)
+	fmt.Fprintln(os.Stderr, i18n.Tr("错误："), err)
 	os.Exit(1)
 }
 
@@ -189,10 +190,10 @@ func rollbackExe() {
 		if err == server.ErrNoBackup {
 			return
 		}
-		fmt.Printf("回滚失败：%v\n", err)
+		fmt.Print(i18n.Trf("回滚失败：%v\n", err))
 		return
 	}
-	fmt.Println("已回滚到更新前的旧版，退出后由 systemd 重启")
+	fmt.Println(i18n.Tr("已回滚到更新前的旧版，退出后由 systemd 重启"))
 }
 
 func randHex(n int) string {
