@@ -129,3 +129,27 @@ func TestPortInUseSSSharesUDP(t *testing.T) {
 		t.Fatal("ss on 18912 should block another ss on 18912")
 	}
 }
+
+// PortInUse fail-closed：库不可用时按“占用”返回，绝不 fail-open
+// 放行出同端口冲突节点。
+func TestPortInUseFailClosed(t *testing.T) {
+	s, err := Open(t.TempDir() + "/test.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.PortInUse(443, "vless", "") {
+		t.Fatal("空库 443 不应占用")
+	}
+	// 关掉底层连接模拟库读失败：查询必然出错。
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !s.PortInUse(443, "vless", "") {
+		t.Fatal("库读失败时 PortInUse 必须 fail-closed 返回占用")
+	}
+	// 零值 Store 同样 fail-closed，不许 panic。
+	var zero Store
+	if !zero.PortInUse(443, "vless", "") {
+		t.Fatal("零值 Store 必须 fail-closed 返回占用")
+	}
+}

@@ -2,6 +2,14 @@
 
 # Changelog
 
+## 1.0.6 (2026-12-25)
+
+- Hardened loopback trust behind a local reverse proxy: privileges now require a direct loopback connection with no forwarding headers; identity keys (login rate limiting, 2FA trust, temporary-credential binding) read X-Real-IP / the last X-Forwarded-For hop only from a loopback peer, and invalid or loopback values fall to a sentinel key. Forged headers from the public internet are ignored.
+- 2FA temporary credentials are bound to the client IP, and TOTP codes cannot be replayed.
+- Fixed stale gzip panel pages after changing the panel path, standard-base64 Shadowsocks links, and Xray TCP+HTTP camouflage being silently misconverted (now reported as unsupported in all 16 languages; Snell obfs=http is unaffected).
+- Warning: existing chains that reference a TCP+HTTP camouflage B node will fail the next Apply (the old config keeps running) until that chain or B node is replaced. Behind a reverse proxy, preserve the Host header and overwrite X-Real-IP, otherwise change requests may return 403.
+- Smaller fixes: install.sh self-check actually runs, logout requires POST + same origin, stricter public-IP validation, new installs get an 8-character random panel path (existing paths unchanged), 401 responses carry a code, restart redirect/wait fixes, core runner retry with logging, port-in-use fails closed, Reality links without pbk are rejected, dokodemo enable is rejected instead of silently disabled on apply, and the dead online field was removed.
+
 ## 1.0.5 (2026-12-25)
 
 - Multilingual panel: 16 languages — Simplified Chinese, Traditional Chinese, English, Korean, Russian, Persian, Turkish, Burmese, Vietnamese, Spanish, French, Japanese, Arabic, Hindi, Indonesian and Thai. The panel follows the browser language by default; switch manually on the login, first-run setup or settings page and the choice is remembered. Missing translations fall back to English, then Simplified Chinese. API error messages are localized too; user data (node names, remarks) is never translated or altered.

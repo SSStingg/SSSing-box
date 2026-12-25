@@ -56,6 +56,14 @@ go build -o sssingbox .
 
 A build without a version comes out as a dev build, and online updates refuse dev builds. To stamp a version, build with `-ldflags "-X sssingbox/internal/version.Version=<tag>"`.
 
+## Changelog
+
+### v1.0.6 (2026-12-25)
+
+- Hardened loopback trust behind a local reverse proxy, bound 2FA temporary credentials to the client IP, and added TOTP replay protection.
+- Fixed stale gzip panel pages after changing the panel path, standard-base64 Shadowsocks links, and Xray TCP+HTTP camouflage being silently misconverted (now reported as unsupported).
+- Warning: existing chains that reference a TCP+HTTP camouflage B node will fail the next Apply (the old config keeps running) until that chain or B node is replaced. Behind a reverse proxy, preserve the Host header and overwrite X-Real-IP, otherwise change requests may return 403.
+
 ## Legal notice
 
 <small>SSSing-box is a sing-box proxy management panel, provided for network security learning, research and testing only.<br>This project does not provide or encourage bypassing network censorship, evading detection, or illegally accessing restricted content. Users must comply with the laws and regulations of their country or region, and bear full responsibility for their own use of this project.<br>Under the laws and regulations of mainland China, this project expressly prohibits users in mainland China from deploying or using it. If you are a resident of mainland China, please do not deploy or use this project.<br>This project is provided "as is", without any express or implied warranty. The author assumes no liability for any consequences arising from its use.</small>

@@ -43,8 +43,14 @@ func TestTOTP_VerifyWindow(t *testing.T) {
 	if !verifyTOTP(secret, code, now) {
 		t.Fatal("当前步的码应能通过")
 	}
-	if !verifyTOTP(secret, code, now.Add(30*time.Second)) {
-		t.Fatal("前后一步容忍：下一秒步应能通过")
+	// 防重放：同一个码在下一步（-1 容忍范围内）再用也拒绝；
+	// 下一步的新码则正常通过（窗口容忍不等于同码可用两次）。
+	if verifyTOTP(secret, code, now.Add(30*time.Second)) {
+		t.Fatal("同码重放应拒绝")
+	}
+	nextCode, _ := totpCodeAt(secret, now.Add(30*time.Second))
+	if nextCode != code && !verifyTOTP(secret, nextCode, now.Add(30*time.Second)) {
+		t.Fatal("下一步的新码应能通过")
 	}
 	if verifyTOTP(secret, code, now.Add(90*time.Second)) {
 		t.Fatal("三步之外应拒绝")
@@ -90,8 +96,8 @@ func TestPanelPath_Validation(t *testing.T) {
 func TestPanelPath_Random(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		p := randPanelPath()
-		if len(p) != 5 || !validPanelPath(p) {
-			t.Fatalf("随机路径应为 5 位合法英文，得到 %q", p)
+		if len(p) != 8 || !validPanelPath(p) {
+			t.Fatalf("随机路径应为 8 位合法英文，得到 %q", p)
 		}
 		for _, c := range p {
 			if c < 'a' || c > 'z' {

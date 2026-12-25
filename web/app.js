@@ -14,6 +14,15 @@ function toast(msg, isErr){
   clearTimeout(t._h);
   t._h = setTimeout(()=>{ t.className = 'toast'; }, 3200);
 }
+// 401 是否表示会话失效（跳登录页）：优先看后端 code（unauthorized 表示会话失效，
+// 其余 code 表示凭据错误）；后端暂未下发 code 时按接口判定——登录/2FA/改密旧密码
+// 的 401 是凭据错误，只报错不踢登录页，其余接口 401 一律会话失效。
+// 不再拿本地化文案字符串比对（前后端译文不一致时就会误判）。
+function isSessionExpired401(path, j){
+  const code = j && (j.code || j.error_code);
+  if (code) return code === 'unauthorized';
+  return !(path === '/api/login' || path === '/api/login/2fa' || path === '/api/settings/login');
+}
 async function api(path, method, body, timeoutMs){
   const opt = { method: method || 'GET', headers: {'Content-Type':'application/json', 'X-Panel-Lang': (window.panelLang ? panelLang() : 'zh-CN')} };
   if (body !== undefined) opt.body = JSON.stringify(body);
@@ -30,7 +39,7 @@ async function api(path, method, body, timeoutMs){
   } finally { if (to) clearTimeout(to); }
   let j = {};
   try { j = await r.json(); } catch(e){}
-  if (r.status === 401){ const msg = j.error || T("未登录"); if (msg === T("未登录")) showLogin(); throw new Error(msg); }
+  if (r.status === 401){ const msg = j.error || T("未登录"); if (isSessionExpired401(path, j)) showLogin(); throw new Error(msg); }
   if (!j.ok) throw new Error(j.error || (T("请求失败 ") + r.status));
   return j.data;
 }
@@ -62,7 +71,7 @@ function uuidv4(){
   return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);
 }
 function escHtml(s){ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
-function escAttr(s){ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/\n/g,'&#10;'); }
+function escAttr(s){ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;').replace(/\r/g,'&#13;').replace(/\n/g,'&#10;'); }
 function copyText(idOrVal, val){
   const text = val !== undefined ? val : $(idOrVal).value;
   const done = ()=> toast(T("已复制到剪贴板"));
@@ -2022,21 +2031,38 @@ async function loadSettings(){
   checkUpdate(true);
 }
 async function savePanelAccess(){
-  const portRaw = parseInt($('accPort').value, 10), path = $('accPath').value.trim();
-  const msg = $('accMsg'); msg.className = 'hint'; msg.textContent = T("正在保存…");
+  const portText = $('accPort').value.trim(), path = $('accPath').value.trim();
+  const msg = $('accMsg'); msg.className = 'hint';
+  // 端口留空 = 不改端口（发 0，后端约定 0 为不变）。绝不能把 ACC_LOADED.port
+  // 这个字符串原样发出去，后端按 int 解码失败会报「请求格式不对」。
+  let port = 0;
+  if (portText !== ''){
+    port = Number(portText);
+    if (!Number.isInteger(port) || port < 1 || port > 65535){
+      msg.textContent = ''; toast(T("端口范围 1-65535"), true); return;
+    }
+  }
+  const oldPort = parseInt(ACC_LOADED.port, 10) || 0;
+  msg.textContent = T("正在保存…");
   try {
-    const port = isNaN(portRaw) ? ACC_LOADED.port : portRaw;
     const r = await api('/api/settings/panel-access', 'POST', { port, path });
     const host = location.hostname.includes(':') ? '[' + location.hostname + ']' : location.hostname;
     const base = r.path ? '/' + r.path : '';
-    const curPort = location.port ? parseInt(location.port, 10) : (location.protocol === 'https:' ? 443 : 80);
-    const portChanged = r.port !== curPort, pathChanged = base !== (window.PANEL_BASE || '');
+    const locPort = location.port ? parseInt(location.port, 10) : (location.protocol === 'https:' ? 443 : 80);
+    // 端口是否真改了看提交值与原设置值，不能拿 r.port 与地址栏端口比：
+    // 经反代/默认端口访问时两者本来就不等，只改路径也会被误判成改了端口，
+    // 跳到后端旧端口上去。
+    const portChanged = port !== 0 && port !== oldPort;
+    const pathChanged = base !== (window.PANEL_BASE || '');
     if (r.restart_required){
       if (pathChanged){
-        msg.className = 'hint';
-        msg.textContent = T("路径已生效，端口已写入服务文件但不会自动重启（手动部署），手动重启后请用新地址：") + location.protocol + '//' + host + ':' + r.port + base + '/' + (r.note ? '（' + r.note + '）' : '');
+        // 路径已立即生效、端口要手动重启后才变。不直接跳走（提示会一闪而过，
+        // 手动重启后的新地址就丢了）：把新地址与当前可用地址都留给用户点。
+        const newUrl = location.protocol + '//' + host + ':' + r.port + base + '/';
+        const curUrl = location.protocol + '//' + host + (location.port ? ':' + location.port : '') + base + '/';
+        msg.innerHTML = escHtml(T("路径已生效，端口已写入服务文件但不会自动重启（手动部署），手动重启后请用新地址：") + newUrl + (r.note ? '（' + r.note + '）' : ''))
+          + '<br><a href="' + escAttr(curUrl) + '">' + escHtml(curUrl) + '</a>';
         toast(T("路径已生效，端口待手动重启"));
-        location.href = location.protocol + '//' + host + (location.port ? ':' + location.port : '') + base + '/';
       } else {
         msg.className = 'hint';
         msg.textContent = T("端口已写入服务文件，但面板不会自动重启（手动部署），请手动按新端口重启面板：") + host + ':' + r.port + (r.note ? '（' + r.note + '）' : '');
@@ -2045,9 +2071,19 @@ async function savePanelAccess(){
     } else if (portChanged || pathChanged){
       msg.className = 'hint'; msg.textContent = T("正在重启面板，重启后自动跳转新地址…");
       toast(T("面板访问已改，正在重启"));
-      const url = location.protocol + '//' + host + ':' + r.port + base + '/';
-      await waitForPanel(url);
-      location.href = url;
+      // 直连访问（地址栏端口 = 原面板端口）才把 URL 端口换成新端口；
+      // 反代/默认端口访问保持当前 origin，等面板在原地址恢复后跳新路径。
+      const direct = locPort === oldPort;
+      const targetPort = (portChanged && direct && r.port) ? ':' + r.port : (location.port ? ':' + location.port : '');
+      const url = location.protocol + '//' + host + targetPort + base + '/';
+      // 确认新地址真的起来了才跳；等不到就留在本页把地址给用户，
+      // 不盲跳到一个可能还没起来（或永远起不来）的端口。
+      if (await waitForPanel(url, portChanged)){
+        location.href = url;
+      } else {
+        msg.innerHTML = escHtml(T("已保存，待手动重启") + '：') + '<a href="' + escAttr(url) + '">' + escHtml(url) + '</a>';
+        toast(T("已保存，待手动重启"), true);
+      }
     } else {
       msg.className = 'hint'; msg.textContent = T("已保存，立即生效");
       toast(T("已保存"));
@@ -2055,11 +2091,36 @@ async function savePanelAccess(){
     ACC_LOADED = { port: r.port, path: r.path };
   } catch(e){ msg.className = 'hint'; msg.textContent = ''; toast(e.message, true); }
 }
-async function waitForPanel(url){
-  for (let i = 0; i < 50; i++){
-    try { await fetch(url, { mode: 'no-cors' }); return; } catch(e){}
-    await new Promise(r => setTimeout(r, 400));
+async function waitForPanel(url, expectRestart){
+  // 探活目标地址的 setup-status（免登录接口）。同源能读状态码，须 2xx 才算起来
+  // （404 是路径不对，不算）；跨端口只能 no-cors 不透明响应，有响应即视为已起来。
+  // 每次探活带超时，端口被防火墙丢包时 fetch 不会无限挂住。
+  const probe = async () => {
+    const ctl = new AbortController();
+    const to = setTimeout(() => ctl.abort(), 2500);
+    try {
+      const resp = await fetch(url + 'api/setup-status', { mode: 'no-cors', signal: ctl.signal, cache: 'no-store' });
+      return resp.type === 'opaque' ? true : resp.ok;
+    } catch(e){ return false; }
+    finally { clearTimeout(to); }
+  };
+  if (expectRestart){
+    // 先等旧进程真正下去、再等新进程起来，避免重启前的旧面板被误判为
+    // 「已恢复」而提前跳转（跳过去正赶上重启，页面直接断）。
+    // 跨端口时新端口重启前本就不通，这一步会立刻满足；同源时靠它区分新旧进程。
+    // 若重启快到第一次探活时已经恢复，这一步最多多等 8 秒，不会误判失败。
+    const downDeadline = Date.now() + 8000;
+    while (Date.now() < downDeadline){
+      if (!(await probe())) break;
+      await new Promise(r => setTimeout(r, 400));
+    }
   }
+  const deadline = Date.now() + 60000;
+  while (Date.now() < deadline){
+    if (await probe()) return true;
+    await new Promise(r => setTimeout(r, 500));
+  }
+  return false;
 }
 async function open2faBegin(){
   try {
@@ -2310,7 +2371,7 @@ async function uploadPanelCert(){
   try {
     const r = await fetch((window.PANEL_BASE || '') + '/api/settings/cert-manual', { method: 'POST', body: fd, headers: {'X-Panel-Lang': (window.panelLang ? panelLang() : 'zh-CN')} });
     let j = {}; try { j = await r.json(); } catch(e){}
-    if (r.status === 401){ const msg = j.error || T("未登录"); if (msg === T("未登录")) showLogin(); throw new Error(msg); }
+    if (r.status === 401){ const msg = j.error || T("未登录"); if (isSessionExpired401('/api/settings/cert-manual', j)) showLogin(); throw new Error(msg); }
     if (!j.ok) throw new Error(j.error || (T("请求失败 ") + r.status));
     res.textContent = T("已添加证书：") + (j.data.cert ? j.data.cert.name : name);
     await loadPanelCerts();

@@ -157,6 +157,20 @@ func DecodeFragment(frag string) string {
 	return frag
 }
 
+// errTCPHeaderType：Xray 的 tcp 伪装头（headerType=http 等）sing-box 与
+// clash/mihomo 都没有对应实现。以前解析层照单全收、转换层还把 http 伪装头
+// 误转成 sing-box 的 http（h2）传输，连不上还查不出原因。现在解析与转换
+// 两层都明确报不支持。注意 Snell 的 obfs=http 是另一回事，不走这里。
+func errTCPHeaderType(ht string) error {
+	return fmt.Errorf("tcp 伪装头（headerType=%s）暂不支持（sing-box/clash 均不支持 Xray 的 tcp header 伪装）", ht)
+}
+
+// errRealityNoPBK：Reality 没有公钥（pbk）必然握手失败，以前解析/转换都
+// 放行、生成 public_key 为空的出站，Apply 后才炸。现在两层都拦截。
+func errRealityNoPBK() error {
+	return fmt.Errorf("reality B 节点缺少公钥（pbk）")
+}
+
 func ParseBLink(link string) (*ParsedB, error) {
 	link = strings.TrimSpace(link)
 	if link == "" {
@@ -221,6 +235,9 @@ func parseVLESS(link string) (*ParsedB, error) {
 	ss := map[string]interface{}{"network": typ, "security": sec}
 	switch sec {
 	case "reality":
+		if q.Get("pbk") == "" {
+			return nil, errRealityNoPBK()
+		}
 		ss["realitySettings"] = map[string]interface{}{
 			"serverName": q.Get("sni"),
 			"fingerprint": func() string {
@@ -272,8 +289,8 @@ func parseVLESS(link string) (*ParsedB, error) {
 		}
 		ss["httpupgradeSettings"] = map[string]interface{}{"path": q.Get("path"), "host": host}
 	case "tcp":
-		if ht := q.Get("headerType"); ht == "http" {
-			ss["tcpSettings"] = map[string]interface{}{"header": map[string]interface{}{"type": "http", "request": map[string]interface{}{"headers": map[string]interface{}{"Host": []string{q.Get("host")}}, "path": []string{q.Get("path")}}}}
+		if ht := q.Get("headerType"); ht != "" && ht != "none" {
+			return nil, errTCPHeaderType(ht)
 		}
 	default:
 		return nil, fmt.Errorf("vless 传输 %s 暂不支持（支持 tcp/ws/grpc/h2/httpupgrade）", typ)
@@ -375,6 +392,9 @@ func parseVMess(link string) (*ParsedB, error) {
 	}
 	ss["security"] = sec
 	if sec == "reality" {
+		if v.PBK == "" {
+			return nil, errRealityNoPBK()
+		}
 		sni := v.SNI
 		if sni == "" {
 			sni = v.Host
@@ -434,8 +454,8 @@ func parseVMess(link string) (*ParsedB, error) {
 	case "quic":
 		ss["quicSettings"] = map[string]interface{}{}
 	case "tcp":
-		if v.Type == "http" {
-			ss["tcpSettings"] = map[string]interface{}{"header": map[string]interface{}{"type": "http", "request": map[string]interface{}{"headers": map[string]interface{}{"Host": []string{v.Host}}, "path": []string{v.Path}}}}
+		if v.Type != "" && v.Type != "none" {
+			return nil, errTCPHeaderType(v.Type)
 		}
 	}
 	out["streamSettings"] = ss
@@ -471,6 +491,9 @@ func parseTrojan(link string) (*ParsedB, error) {
 	ss := map[string]interface{}{"network": typ, "security": sec}
 	switch sec {
 	case "reality":
+		if q.Get("pbk") == "" {
+			return nil, errRealityNoPBK()
+		}
 		ss["realitySettings"] = map[string]interface{}{
 			"serverName": q.Get("sni"),
 			"fingerprint": func() string {
@@ -524,6 +547,9 @@ func parseTrojan(link string) (*ParsedB, error) {
 		}
 		ss["httpupgradeSettings"] = map[string]interface{}{"path": q.Get("path"), "host": host}
 	case "tcp":
+		if ht := q.Get("headerType"); ht != "" && ht != "none" {
+			return nil, errTCPHeaderType(ht)
+		}
 	default:
 		return nil, fmt.Errorf("trojan 传输 %s 暂不支持（支持 tcp/ws/h2/httpupgrade）", typ)
 	}
@@ -643,6 +669,27 @@ func parseShadowTLS(link string) (*ParsedB, error) {
 	return &ParsedB{Protocol: "shadowtls", Name: name, Outbound: ob}, nil
 }
 
+// decodeSSBase64：SS 链接里的 base64 两种字母表都试。SIP002 规范是
+// URL-safe，但不少工具生成标准 base64（含 + / 与 = 填充），以前只试
+// URL-safe，这类链接一律“解码失败”。带/不带填充各试一遍；百分号编码
+// （%2B/%2F/%3D）先还原。parseSS 两处与 BNodeHostPort 共用这一个 helper。
+func decodeSSBase64(s string) ([]byte, error) {
+	if strings.Contains(s, "%") {
+		if u, err := url.PathUnescape(s); err == nil {
+			s = u
+		}
+	}
+	for _, enc := range []*base64.Encoding{
+		base64.RawURLEncoding, base64.URLEncoding,
+		base64.RawStdEncoding, base64.StdEncoding,
+	} {
+		if raw, err := enc.DecodeString(s); err == nil {
+			return raw, nil
+		}
+	}
+	return nil, fmt.Errorf("ss 链接解码失败")
+}
+
 func parseSS(link string) (*ParsedB, error) {
 	rest := strings.TrimPrefix(link, "ss://")
 	// forms: ss://base64(method:pass@host:port)#name  OR  ss://base64(method:pass)@host:port#name
@@ -654,24 +701,20 @@ func parseSS(link string) (*ParsedB, error) {
 	if i := strings.Index(rest, "?"); i >= 0 {
 		rest = rest[:i]
 	}
-	rest = strings.TrimSuffix(rest, "/")
 	var method, pass, host string
 	var port int
 	if strings.Contains(rest, "@") {
 		parts := strings.SplitN(rest, "@", 2)
-		up, err := base64.RawURLEncoding.DecodeString(parts[0])
+		up, err := decodeSSBase64(parts[0])
 		if err != nil {
-			up, err = base64.URLEncoding.DecodeString(parts[0])
-			if err != nil {
-				return nil, fmt.Errorf("ss 链接解码失败")
-			}
+			return nil, err
 		}
 		mp := strings.SplitN(string(up), ":", 2)
 		if len(mp) != 2 {
 			return nil, fmt.Errorf("ss 链接格式不对")
 		}
 		method, pass = mp[0], mp[1]
-		hp := parts[1]
+		hp := strings.TrimSuffix(parts[1], "/")
 		h, p, err := net.SplitHostPort(hp)
 		if err != nil {
 			if idx := strings.LastIndex(hp, ":"); idx > 0 {
@@ -684,12 +727,14 @@ func parseSS(link string) (*ParsedB, error) {
 		host = h
 		port, _ = strconv.Atoi(p)
 	} else {
-		raw, err := base64.RawURLEncoding.DecodeString(rest)
+		// 整段形末尾可能带路径分隔的 /，也可能 / 本身就是标准 base64 的
+		// 最后一个字符：先原样解，解不开再剥掉末尾 / 重试，不能先剥。
+		raw, err := decodeSSBase64(rest)
+		if err != nil && strings.HasSuffix(rest, "/") {
+			raw, err = decodeSSBase64(strings.TrimSuffix(rest, "/"))
+		}
 		if err != nil {
-			raw, err = base64.URLEncoding.DecodeString(rest)
-			if err != nil {
-				return nil, fmt.Errorf("ss 链接解码失败")
-			}
+			return nil, err
 		}
 		// method:pass@host:port
 		s := string(raw)

@@ -78,7 +78,8 @@ i18n_tr() {
 			'API 取不到最新 tag，改从 releases 列表取 ...') _key='Could not get the latest tag from the API; falling back to the releases list ...' ;;
 			'错误：无法从 Forgejo 获取最新版本，请检查网络或稍后重试') _key='Error: could not fetch the latest version from Forgejo; check your network or try again later' ;;
 			'错误：安装包里没有可执行的 sssingbox 二进制') _key='Error: no executable sssingbox binary in the install package' ;;
-			'二进制自检：$(') _key='Binary self-check: $(' ;;
+			'二进制自检：{0}') _key='Binary self-check: {0}' ;;
+			'错误：二进制自检失败（无法在本机运行，可能是架构不符或文件损坏），中止安装：{0}') _key='Error: binary self-check failed (it cannot run on this machine; wrong architecture or a corrupt file); installation aborted: {0}' ;;
 			'旧二进制已备份到 {0}') _key='Old binary backed up to {0}' ;;
 			'/var/log/{0}.log（rc-service {1} status 查状态）') _key='/var/log/{0}.log (check status with rc-service {1} status)' ;;
 			'检测到服务管理：{0}') _key='Service manager detected: {0}' ;;
@@ -672,7 +673,14 @@ if [ ! -x "$WORK/sssingbox" ]; then
 	echo "$(i18n_tr '错误：安装包里没有可执行的 sssingbox 二进制')"
 	exit 1
 fi
-echo "$(i18n_tr '二进制自检：$(')"$WORK/sssingbox" -version)"
+# 二进制自检必须真执行：错架构/损坏的二进制在这里就拦下，绝不装上再靠
+# 服务起不来回滚（新装时还没有旧版可回滚）。旧写法把命令拼进了 i18n
+# 字符串，只打印字面量 "$($WORK/sssingbox -version)"，从未执行过。
+if ! SELF_CHECK_OUT="$("$WORK/sssingbox" -version 2>&1)" || [ -z "$SELF_CHECK_OUT" ]; then
+	echo "$(i18n_tr '错误：二进制自检失败（无法在本机运行，可能是架构不符或文件损坏），中止安装：{0}' "$SELF_CHECK_OUT")"
+	exit 1
+fi
+echo "$(i18n_tr '二进制自检：{0}' "$SELF_CHECK_OUT")"
 
 mkdir -p "$DATA_DIR"
 # 轻量备份：只用一个固定名文件 sssingbox.bak，成功后删掉，平时零备份；带时间戳的旧备份随后清理。

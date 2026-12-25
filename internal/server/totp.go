@@ -14,6 +14,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/binary"
@@ -24,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -39,36 +41,107 @@ func randTOTPSecret() string {
 }
 
 func totpCodeAt(secret string, t time.Time) (string, error) {
-	key, err := totpB32.DecodeString(strings.ToUpper(strings.TrimSpace(secret)))
+	return totpCodeForCounter(secret, t.Unix()/30)
+}
+
+// decodeTOTPSecretKey：base32 密钥解码，容忍带 = 填充的旧格式与大小写。
+func decodeTOTPSecretKey(secret string) ([]byte, error) {
+	normalized := strings.ToUpper(strings.TrimSpace(secret))
+	key, err := totpB32.DecodeString(normalized)
 	if err != nil {
-		// 容忍带 = 填充的旧格式。
-		key, err = base32.StdEncoding.DecodeString(strings.ToUpper(strings.TrimSpace(secret)))
+		key, err = base32.StdEncoding.DecodeString(normalized)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 	}
-	var counter [8]byte
-	binary.BigEndian.PutUint64(counter[:], uint64(t.Unix()/30))
+	return key, nil
+}
+
+func totpCodeForCounter(secret string, counter int64) (string, error) {
+	key, err := decodeTOTPSecretKey(secret)
+	if err != nil {
+		return "", err
+	}
+	var counterBytes [8]byte
+	binary.BigEndian.PutUint64(counterBytes[:], uint64(counter))
 	mac := hmac.New(sha1.New, key)
-	mac.Write(counter[:])
+	mac.Write(counterBytes[:])
 	sum := mac.Sum(nil)
 	off := sum[len(sum)-1] & 0x0f
 	code := (int(sum[off]&0x7f) << 24) | (int(sum[off+1]) << 16) | (int(sum[off+2]) << 8) | int(sum[off+3])
 	return fmt.Sprintf("%06d", code%1000000), nil
 }
 
-// verifyTOTP：前后各容忍一步（手机时钟差 30 秒内都能过）。
-func verifyTOTP(secret, code string, t time.Time) bool {
+// totpMatchCounter：纯窗口匹配（不记防重放状态）。前后各容忍一步
+// （手机时钟差 30 秒内都能过），返回命中的时间步计数器。
+// 同一个 6 位码理论上可能同时命中窗口内两个计数器（概率约百万分之一）：
+// 取最大的那个计数器记账，防重放按最严口径走，宁可让用户等下一步新码，
+// 也不给重放留缝。比较用 hmac.Equal 常量时间，不给逐位猜码留时序侧信道。
+func totpMatchCounter(secret, code string, t time.Time) (int64, bool) {
 	code = strings.TrimSpace(code)
 	if len(code) != 6 {
-		return false
+		return 0, false
 	}
+	cur := t.Unix() / 30
+	matched := int64(0)
+	found := false
 	for _, d := range []int64{-1, 0, 1} {
-		if c, err := totpCodeAt(secret, t.Add(time.Duration(d)*30*time.Second)); err == nil && c == code {
-			return true
+		c, err := totpCodeForCounter(secret, cur+d)
+		if err == nil && hmac.Equal([]byte(c), []byte(code)) {
+			matched = cur + d // d 递增，最后留下的就是最大命中计数器
+			found = true
 		}
 	}
-	return false
+	return matched, found
+}
+
+// ---------- TOTP 防重放 ----------
+// 窗口容忍前后一步意味着同一个码最长约 90 秒内都有效：只验“码对不对”
+// 时，截获的码在这段时间里可以反复用（登录、关 2FA 都行）。
+// 防重放按 RFC 6238 §5.2：每个密钥记住已接受过的最大时间步计数器，
+// 计数器 <= 已接受最大值的码一律拒绝——同一个码第二次必拒；手机时钟
+// 偏快先用了下一步的码，当前步的旧码随后也拒（等新码即可，最多等
+// 一个步长）。错码不记账，不会把正主锁在门外。
+// 状态放内存：面板重启后窗口内的码理论上能再用一次，但重启同时会
+// 清掉全部会话、且重放仍须先过账号密码进第二步，残余风险可接受；
+// 换取的是不往 settings 表加状态、不改三个调用方的签名。
+// 键用密钥的 SHA-256 指纹，不把明文密钥留在 map 键里；换绑新密钥
+// 指纹不同，互不影响。过期条目（已接受计数器滑出窗口）顺手清掉，
+// map 不随开通次数无限长。
+var (
+	totpReplayMu   sync.Mutex
+	totpReplayLast = map[[sha256.Size]byte]int64{}
+)
+
+// verifyTOTP：窗口匹配 + 防重放记账，检查与记账在同一把锁内完成，
+// 并发提交同一个码也只有一个能过。
+func verifyTOTP(secret, code string, t time.Time) bool {
+	counter, ok := totpMatchCounter(secret, code, t)
+	if !ok {
+		return false
+	}
+	// 指纹按解码后的密钥字节算：同一密钥的大小写/填充写法不同
+	// 也必须是同一条防重放记录，不能换个写法重放。
+	key, err := decodeTOTPSecretKey(secret)
+	if err != nil {
+		return false
+	}
+	fingerprint := sha256.Sum256(key)
+	totpReplayMu.Lock()
+	defer totpReplayMu.Unlock()
+	// 清过期条目：计数器 < 当前步-1 的码已滑出容忍窗口，再提交
+	// 也匹配不上，留着只占地方。
+	cur := t.Unix() / 30
+	for fp, last := range totpReplayLast {
+		if last < cur-1 {
+			delete(totpReplayLast, fp)
+		}
+	}
+	if last, seen := totpReplayLast[fingerprint]; seen && counter <= last {
+		return false
+	}
+	totpReplayLast[fingerprint] = counter
+	return true
 }
 
 func totpOTPAuthURL(username, secret string) string {

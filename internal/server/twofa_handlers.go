@@ -112,7 +112,8 @@ func (s *Server) handle2FAEnable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.setTOTPSecretValue("totp_pending", "")
-	s.totpMarkIP(clientIPOf(r))
+	// 信任记到身份键：经反代开通记真实 IP，直连回环/身份不明不写信任。
+	s.totpMarkIdentity(identityKeyOf(r))
 	okJSON(w, map[string]interface{}{"recovery": codes})
 }
 
@@ -150,8 +151,9 @@ func (s *Server) handle2FAReset(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 405, "method")
 		return
 	}
-	// 只允许本机回环：SSH 菜单跑在本机上，浏览器会话即使被盗也关不掉 2FA。
-	if !isLoopbackIP(clientIPOf(r)) {
+	// 只允许直连回环（无转发头）：SSH 菜单跑在本机上，浏览器会话即使
+	// 被盗、或经本机反代转发进来，也关不掉 2FA。
+	if !isPrivilegedLoopback(r) {
 		errJSON(w, 403, "关闭 2FA 只能在本机 SSH 菜单里操作")
 		return
 	}
@@ -161,7 +163,7 @@ func (s *Server) handle2FAReset(w http.ResponseWriter, r *http.Request) {
 
 // handle2FADowngrade：降级准备——把已加密的 TOTP 密钥解密后写回明文，
 // 供降级后的旧版读取（旧版把 v1: 密文当明文 base32 解码，动态码永远验不过）。
-// 只允许本机回环（SSH 菜单调用）。
+// 只允许直连回环（SSH 菜单调用，无转发头）。
 // 注意：写回明文后，下次登录读到明文会立刻重新加密——转换后请立即降级，
 // 不要再登录面板，否则又要重转一次。降级后请尽快重新开通 2FA（升回新版
 // 后会自动重新加密）。密钥损坏时转不了，走 SSH 菜单关 2FA。
@@ -170,7 +172,7 @@ func (s *Server) handle2FADowngrade(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 405, "method")
 		return
 	}
-	if !isLoopbackIP(clientIPOf(r)) {
+	if !isPrivilegedLoopback(r) {
 		errJSON(w, 403, "2FA 降级准备只能在本机 SSH 菜单里操作")
 		return
 	}

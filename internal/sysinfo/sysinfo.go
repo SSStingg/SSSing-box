@@ -353,6 +353,9 @@ func fetchIP6(url string) string {
 		return ""
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 128))
 	if err != nil {
 		return ""
@@ -373,23 +376,24 @@ func fetchIP(url string) string {
 		return ""
 	}
 	defer resp.Body.Close()
+	// 非 200 的错误页正文哪怕恰好长得像 IP 也不能当公网 IP 用。
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 64))
 	if err != nil {
 		return ""
 	}
 	ip := strings.TrimSpace(string(data))
-	// validate dotted quad
-	parts := strings.Split(ip, ".")
-	if len(parts) != 4 {
+	// 严格 IPv4 校验：一律 net.ParseIP（拒绝前导零 "01.2.3.4"、"+1.2.3.4"、
+	// 缺段/多段等旧手写校验放行的形态），且必须是 IPv4 本体——
+	// IPv4-mapped IPv6（::ffff:1.2.3.4）To4() 非空但不是点分四段，同样拒。
+	// 返回规范化形式，不把上游原文直接透传给面板/订阅地址拼接。
+	parsed := net.ParseIP(ip)
+	if parsed == nil || parsed.To4() == nil || strings.Contains(ip, ":") {
 		return ""
 	}
-	for _, p := range parts {
-		v, err := strconv.Atoi(p)
-		if err != nil || v < 0 || v > 255 {
-			return ""
-		}
-	}
-	return ip
+	return parsed.To4().String()
 }
 
 // TCPConnectionsByPort 一次扫描统计各监听端口的 ESTABLISHED TCP 连接数。

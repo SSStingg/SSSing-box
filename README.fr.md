@@ -56,6 +56,14 @@ go build -o sssingbox .
 
 Une compilation sans version donne une compilation de développement (dev), et les mises à jour en ligne refusent les compilations de développement. Pour inscrire une version, compilez avec `-ldflags "-X sssingbox/internal/version.Version=<tag>"`.
 
+## Historique des versions
+
+### v1.0.6 (2026-12-25)
+
+- Confiance loopback durcie derrière un proxy inverse local, identifiants temporaires 2FA liés à l'IP du client et protection anti-rejeu TOTP ajoutée.
+- Correction des pages gzip obsolètes après changement du chemin du panneau, des liens SS en base64 standard et de la conversion incorrecte du camouflage Xray TCP+HTTP (désormais signalé comme non pris en charge).
+- Avertissement : les chaînes existantes référençant un nœud B en camouflage TCP+HTTP échoueront au prochain Apply (l'ancienne configuration continue). Le proxy inverse doit conserver Host et écraser X-Real-IP, sinon les requêtes de modification peuvent renvoyer 403.
+
 ## Avis juridique
 
 <small>SSSing-box est un panneau de gestion de proxy sing-box, fourni uniquement à des fins d'apprentissage, de recherche et de test en matière de sécurité des réseaux.<br>Ce projet ne fournit ni n'encourage le contournement de la censure du réseau, l'évasion de la détection ou l'accès illégal à du contenu restreint. Les utilisateurs doivent se conformer aux lois et règlements de leur pays ou de leur région, et assumer l'entière responsabilité de leur propre utilisation de ce projet.<br>En vertu des lois et règlements de la Chine continentale, ce projet interdit expressément aux utilisateurs de Chine continentale de le déployer ou de l'utiliser. Si vous résidez en Chine continentale, veuillez ne pas déployer ni utiliser ce projet.<br>Ce projet est fourni « en l'état », sans aucune garantie expresse ou implicite. L'auteur n'assume aucune responsabilité pour les conséquences découlant de son utilisation.</small>

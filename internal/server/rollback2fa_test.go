@@ -139,7 +139,9 @@ func Test2FA_UpgradeKeepsOldBinding(t *testing.T) {
 	if got := s.getTOTPSecretValue("totp_secret"); got != legacy {
 		t.Fatal("迁移后密钥必须与旧绑定一致")
 	}
-	// 再走一遍新 IP 登录，加密后的旧绑定仍可用。
+	// 再走一遍新 IP 登录，加密后的旧绑定仍可用。防重放下同一步的
+	// 码不能连用两次，清记账模拟等到下一步新码。
+	forgetTOTPReplay(legacy)
 	_ = s.app.Store.SetSetting("totp_ips", "")
 	rec = postJSON(t, s, s.handleLogin, "/api/login", `{"username":"u1","password":"oldpass123"}`, nil)
 	tmp = mustTmp(t, rec)

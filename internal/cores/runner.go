@@ -2,6 +2,7 @@ package cores
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -237,39 +238,88 @@ func (s *Supervisor) startLocked(r *Runner) error {
 	return nil
 }
 
+// 退避参数做成变量只为单测能缩短等待；生产值就是下面两个。
+var (
+	runnerBackoffBase = 3 * time.Second
+	runnerBackoffMax  = 30 * time.Second
+)
+
+// runnerBackoff：第 n 次重启（n 从 1 起）的等待，指数退避封顶：
+// 3s、6s、12s、24s、30s、30s……持续崩溃不打爆 CPU/日志，
+// 偶发崩溃又能尽快拉起（稳定运行 60 秒后计数清零，见 startLocked）。
+func runnerBackoff(restarts int) time.Duration {
+	if restarts < 1 {
+		restarts = 1
+	}
+	delay := runnerBackoffBase
+	for i := 1; i < restarts && delay < runnerBackoffMax; i++ {
+		delay *= 2
+	}
+	if delay > runnerBackoffMax {
+		delay = runnerBackoffMax
+	}
+	return delay
+}
+
 func (s *Supervisor) watch(r *Runner, cmd *exec.Cmd, done chan struct{}) {
 	err := cmd.Wait()
 	// 先关 done（不持锁）：stop 正等着它，持锁关会死锁。
 	close(done)
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.cmd != cmd {
 		// Superseded: a newer start already replaced this process (e.g. via
 		// Restart). The new process has its own watch; do nothing here.
+		r.mu.Unlock()
 		return
 	}
 	r.cmd = nil
 	if !r.wanted {
+		r.mu.Unlock()
 		return
 	}
-	// unexpected exit: restart with backoff
+	// unexpected exit: restart with backoff, retrying until it is back
+	// or nobody wants it any more. 退出原因必须留日志：以前 err 直接
+	// 丢弃，核心半夜崩了面板日志里什么都看不到。
 	r.restarts++
-	delay := 3 * time.Second
-	if r.restarts > 5 {
-		delay = 30 * time.Second
+	delay := runnerBackoff(r.restarts)
+	restarts := r.restarts
+	r.mu.Unlock()
+	if err != nil {
+		log.Printf("[runner %s] 进程意外退出：%v；%s 后第 %d 次重启", r.Name, err, delay, restarts)
+	} else {
+		log.Printf("[runner %s] 进程已退出（退出码 0）但仍被期望运行；%s 后第 %d 次重启", r.Name, delay, restarts)
 	}
-	_ = err
-	go func() {
+	go s.restartLoop(r, delay)
+}
+
+// restartLoop：退避重启循环。旧实现只试一次且吞掉 startLocked 的
+// 错误：二进制被删/暂时不可执行时那一次启动失败，核心就永远躺着，
+// wanted 还挂着 true，面板只看到“没运行”且再也不会重试。
+// 现在启动失败就记日志、计数、继续退避重试，直到拉起为止；
+// 期间有人 Stop（wanted=false）或手动 Restart 已拉起新进程
+// （cmd 非空）就收手，绝不拉出第二个进程。等待期间不持锁，
+// Stop/Restart 不被退避睡眠卡住。
+func (s *Supervisor) restartLoop(r *Runner, delay time.Duration) {
+	for {
 		time.Sleep(delay)
 		r.mu.Lock()
-		defer r.mu.Unlock()
-		// Only restart if nothing took over meanwhile (e.g. a Restart
-		// during the backoff window must not produce a second process).
 		if !r.wanted || r.cmd != nil {
+			r.mu.Unlock()
 			return
 		}
-		_ = s.startLocked(r)
-	}()
+		err := s.startLocked(r)
+		if err == nil {
+			restarts := r.restarts
+			r.mu.Unlock()
+			log.Printf("[runner %s] 已重启（累计重启 %d 次）", r.Name, restarts)
+			return
+		}
+		r.restarts++
+		delay = runnerBackoff(r.restarts)
+		restarts := r.restarts
+		r.mu.Unlock()
+		log.Printf("[runner %s] 重启启动失败：%v；%s 后继续重试（累计重启 %d 次）", r.Name, err, delay, restarts)
+	}
 }
 
 func (s *Supervisor) stopLocked(r *Runner) {

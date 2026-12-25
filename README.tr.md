@@ -56,6 +56,14 @@ go build -o sssingbox .
 
 Sürümü olmayan bir derleme, geliştirme derlemesi (dev build) olur ve çevrimiçi güncellemeler geliştirme derlemelerini reddeder. Sürüm damgalamak için `-ldflags "-X sssingbox/internal/version.Version=<tag>"` ile derleyin.
 
+## Sürüm geçmişi
+
+### v1.0.6 (2026-12-25)
+
+- Yerel ters proxy arkasında loopback güveni sertleştirildi, 2FA geçici kimlik bilgileri istemci IP'sine bağlandı ve TOTP tekrar koruması eklendi.
+- Panel yolu değişince eski gzip sayfaları, standart base64 SS bağlantıları ve Xray TCP+HTTP kamuflajının yanlış dönüşümü (artık desteklenmiyor olarak bildiriliyor) düzeltildi.
+- Uyarı: TCP+HTTP kamuflajlı B düğümüne başvuran mevcut zincirler sonraki Apply'da hata verir (eski yapılandırma çalışmaya devam eder). Ters proxy Host'u korumalı ve X-Real-IP'yi üzerine yazmalıdır; aksi halde değişiklik istekleri 403 dönebilir.
+
 ## Yasal bildirim
 
 <small>SSSing-box, yalnızca ağ güvenliği öğrenimi, araştırması ve testi için sağlanan bir sing-box proxy yönetim panelidir.<br>Bu proje, ağ sansürünü aşmayı, tespitten kaçmayı veya kısıtlı içeriğe yasa dışı erişimi sağlamaz ya da teşvik etmez. Kullanıcılar, ülkelerinin veya bölgelerinin yasa ve yönetmeliklerine uymak zorundadır ve bu projeyi kendi kullanımlarından tamamen kendileri sorumludur.<br>Ana kara Çin'in yasa ve yönetmelikleri uyarınca bu proje, ana kara Çin'deki kullanıcıların bu projeyi dağıtmasını veya kullanmasını açıkça yasaklar. Ana kara Çin sakiniyseniz lütfen bu projeyi dağıtmayın veya kullanmayın.<br>Bu proje, açık veya zımni hiçbir garanti olmaksızın "olduğu gibi" sağlanmaktadır. Yazar, kullanımından doğan hiçbir sonuçtan sorumluluk kabul etmez.</small>

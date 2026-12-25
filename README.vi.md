@@ -56,6 +56,14 @@ go build -o sssingbox .
 
 Một bản xây dựng không có phiên bản sẽ trở thành bản dựng dev, và các bản cập nhật trực tuyến sẽ từ chối các bản dựng dev. Để đóng dấu một phiên bản, hãy xây dựng với `-ldflags "-X sssingbox/internal/version.Version=<tag>"`.
 
+## Lịch sử phiên bản
+
+### v1.0.6 (2026-12-25)
+
+- Siết chặt niềm tin loopback sau reverse proxy cục bộ, gắn thông tin xác thực tạm thời 2FA với IP máy khách và thêm chống phát lại TOTP.
+- Sửa trang gzip cũ sau khi đổi đường dẫn panel, liên kết SS base64 chuẩn và chuyển đổi sai ngụy trang Xray TCP+HTTP (nay báo không hỗ trợ).
+- Cảnh báo: chuỗi hiện có tham chiếu nút B ngụy trang TCP+HTTP sẽ lỗi ở lần Apply tiếp theo (cấu hình cũ vẫn chạy). Reverse proxy phải giữ Host và ghi đè X-Real-IP, nếu không yêu cầu thay đổi có thể trả 403.
+
 ## Thông báo pháp lý
 
 <small>SSSing-box là một bảng điều khiển quản lý proxy sing-box, chỉ được cung cấp cho việc học tập, nghiên cứu và kiểm thử an ninh mạng.<br>Dự án này không cung cấp hoặc khuyến khích việc vượt qua kiểm duyệt mạng, trốn tránh việc phát hiện, hoặc truy cập trái phép nội dung bị hạn chế. Người dùng phải tuân thủ luật pháp và quy định của quốc gia hoặc khu vực của họ, và chịu toàn bộ trách nhiệm về việc sử dụng dự án này của chính họ.<br>Theo luật pháp và quy định của Trung Quốc đại lục, dự án này nghiêm cấm người dùng tại Trung Quốc đại lục triển khai hoặc sử dụng nó. Nếu bạn là cư dân của Trung Quốc đại lục, vui lòng không triển khai hoặc sử dụng dự án này.<br>Dự án này được cung cấp "nguyên trạng", không có bất kỳ bảo đảm rõ ràng hay ngụ ý nào. Tác giả không chịu trách nhiệm về bất kỳ hậu quả nào phát sinh từ việc sử dụng nó.</small>

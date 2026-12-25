@@ -77,6 +77,9 @@ func Test2FA_FullFlow(t *testing.T) {
 	rec = postJSON(t, s, s.handleLogin, "/api/login", `{"username":"u1","password":"oldpass123","remember":false}`, nil)
 	tmp = mustTmp(t, rec)
 	secret := s.getTOTPSecretValue("totp_secret")
+	// 开通时已用掉当前步的码，防重放下同码不能再登录；清记账
+	// 模拟等到下一步新码（真实使用里开通 IP 已被信任，不必马上再验）。
+	forgetTOTPReplay(secret)
 	code2, _ := totpCodeAt(secret, time.Now())
 	rec = postJSON(t, s, s.handleLogin2FA, "/api/login/2fa", `{"tmp":"`+tmp+`","code":"`+code2+`"}`, nil)
 	if ok, msg := decodeOK(t, rec); !ok {

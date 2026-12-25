@@ -82,6 +82,8 @@ func TestLogin2FAFailureCountsContinuouslyAndSameIPSkips(t *testing.T) {
 	}
 
 	// 解锁后完整过一次 2FA；同 IP 后续登录不再要动态码，旧绑定仍可用。
+	// 防重放状态进程级、固定密钥跨用例共用，先清记账模拟新时间步。
+	forgetTOTPReplay("JBSWY3DPEHPK3PXP")
 	delete(s.loginFails, "192.0.2.1")
 	rec = postJSON(t, s, s.handleLogin, "/api/login", `{"username":"u1","password":"oldpass123"}`, nil)
 	tmp = mustTmp(t, rec)

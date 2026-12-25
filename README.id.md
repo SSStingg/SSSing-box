@@ -56,6 +56,14 @@ go build -o sssingbox .
 
 Build tanpa versi akan menjadi build dev, dan pembaruan daring menolak build dev. Untuk mencantumkan versi, bangun dengan `-ldflags "-X sssingbox/internal/version.Version=<tag>"`.
 
+## Riwayat versi
+
+### v1.0.6 (2026-12-25)
+
+- Kepercayaan loopback di belakang reverse proxy lokal diperketat, kredensial sementara 2FA diikat ke IP klien, dan perlindungan replay TOTP ditambahkan.
+- Memperbaiki halaman gzip usang setelah mengganti jalur panel, tautan SS base64 standar, dan konversi salah kamuflase Xray TCP+HTTP (kini dilaporkan tidak didukung).
+- Peringatan: rantai yang ada yang merujuk node B kamuflase TCP+HTTP akan gagal pada Apply berikutnya (konfigurasi lama tetap berjalan). Reverse proxy harus mempertahankan Host dan menimpa X-Real-IP, jika tidak permintaan perubahan dapat mengembalikan 403.
+
 ## Pemberitahuan hukum
 
 <small>SSSing-box adalah panel manajemen proksi sing-box, yang disediakan hanya untuk pembelajaran, penelitian, dan pengujian keamanan jaringan.<br>Proyek ini tidak menyediakan atau mendorong pengelakan sensor jaringan, penghindaran deteksi, atau akses ilegal ke konten yang dibatasi. Pengguna harus mematuhi hukum dan peraturan negara atau wilayah mereka, dan menanggung tanggung jawab penuh atas penggunaan proyek ini oleh mereka sendiri.<br>Berdasarkan hukum dan peraturan Tiongkok daratan, proyek ini secara tegas melarang pengguna di Tiongkok daratan untuk menerapkan atau menggunakannya. Jika Anda adalah penduduk Tiongkok daratan, mohon jangan menerapkan atau menggunakan proyek ini.<br>Proyek ini disediakan "apa adanya", tanpa jaminan tersurat maupun tersirat apa pun. Penulis tidak bertanggung jawab atas segala konsekuensi yang timbul dari penggunaannya.</small>

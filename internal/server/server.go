@@ -188,13 +188,15 @@ type Server struct {
 	loginFails    map[string]*loginFailState
 	totpTmpMu     sync.Mutex
 	totpTmp       map[string]totpChallenge
-	certs         *panelCertManager
-	restartCh     chan struct{}
-	serveMu       sync.Mutex
-	curSrv        *http.Server
-	stopped       bool
-	servingTLS    bool
-	servingCert   string
+	// totpTmpIP：tmp 凭证绑定的签发身份键（与 totpTmp 同由 totpTmpMu 守护）。
+	totpTmpIP   map[string]totpTmpBinding
+	certs       *panelCertManager
+	restartCh   chan struct{}
+	serveMu     sync.Mutex
+	curSrv      *http.Server
+	stopped     bool
+	servingTLS  bool
+	servingCert string
 }
 
 func (s *Server) mutating(next http.HandlerFunc) http.HandlerFunc {
@@ -243,7 +245,11 @@ func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 }
 
 func errJSON(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]interface{}{"ok": false, "error": msg})
+	m := map[string]interface{}{"ok": false, "error": msg}
+	if status == 401 && msg == "未登录" {
+		m["code"] = "unauthorized"
+	}
+	writeJSON(w, status, m)
 }
 
 func okJSON(w http.ResponseWriter, v interface{}) {
@@ -342,6 +348,12 @@ func (s *Server) sweepExpiredSessions() {
 	for tok, ch := range s.totpTmp {
 		if now.After(ch.exp) {
 			delete(s.totpTmp, tok)
+			delete(s.totpTmpIP, tok)
+		}
+	}
+	for tok, b := range s.totpTmpIP {
+		if now.After(b.exp) {
+			delete(s.totpTmpIP, tok)
 		}
 	}
 	s.totpTmpMu.Unlock()
@@ -390,12 +402,14 @@ func (s *Server) revokeSessionsExcept(keep string) {
 }
 
 // checkSameOrigin 防御 CSRF（特别是 multipart/form-data 跨站表单上传）。
-// 只对非 GET/HEAD/OPTIONS 状态变更请求生效；本机回环（CLI/脚本）以及无 Origin/Referer 的非浏览器测试调用按同源校验。
+// 只对非 GET/HEAD/OPTIONS 状态变更请求生效；直连回环（CLI/脚本，无转发头）
+// 放行，经本机反代转发的请求带转发头、按外网校验同源；
+// 无 Origin/Referer 的非浏览器测试调用按同源校验。
 func checkSameOrigin(r *http.Request) bool {
 	if r.Method == "GET" || r.Method == "HEAD" || r.Method == "OPTIONS" {
 		return true
 	}
-	if isLoopbackIP(clientIPOf(r)) {
+	if isPrivilegedLoopback(r) {
 		return true
 	}
 	src := r.Header.Get("Origin")
@@ -523,14 +537,18 @@ func (s *Server) Routes() http.Handler {
 	return i18nMiddleware(s.panelPathGate(mux))
 }
 
-// gzipBytes：静态文件 gzip 结果缓存（文件随二进制固定，进程内只压一次）。
-func (s *Server) gzipBytes(name string, raw []byte) []byte {
+// gzipBytes：静态文件 gzip 结果缓存，键为 name+ETag。只按 name 缓存会
+// 在内容变化时发旧货——index.html 里的 __PANEL_BASE__ 随面板路径设置
+// 变化，改路径后仍发旧路径的 gzip 页。ETag 是内容哈希，内容变键就变；
+// 同名旧键顺手淘汰，缓存不随改路径次数增长。
+func (s *Server) gzipBytes(name, etag string, raw []byte) []byte {
+	key := name + "\x00" + etag
 	s.webGzipMu.Lock()
 	defer s.webGzipMu.Unlock()
 	if s.webGzipCache == nil {
 		s.webGzipCache = map[string][]byte{}
 	}
-	if gz, ok := s.webGzipCache[name]; ok {
+	if gz, ok := s.webGzipCache[key]; ok {
 		return gz
 	}
 	var buf bytes.Buffer
@@ -545,7 +563,12 @@ func (s *Server) gzipBytes(name string, raw []byte) []byte {
 		return nil
 	}
 	gz := buf.Bytes()
-	s.webGzipCache[name] = gz
+	for k := range s.webGzipCache {
+		if strings.HasPrefix(k, name+"\x00") {
+			delete(s.webGzipCache, k)
+		}
+	}
+	s.webGzipCache[key] = gz
 	return gz
 }
 
@@ -641,7 +664,7 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, name string) 
 	}
 	body := raw
 	if compressible && len(raw) > 512 && acceptsGzip(r) {
-		if gz := s.gzipBytes(name, raw); gz != nil && len(gz) < len(raw) {
+		if gz := s.gzipBytes(name, etag, raw); gz != nil && len(gz) < len(raw) {
 			body = gz
 			w.Header().Set("Content-Encoding", "gzip")
 		}
@@ -655,6 +678,50 @@ func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, name string) 
 }
 
 // ---------- auth handlers ----------
+
+// totpTmpBinding：2FA tmp 凭证绑定的签发身份键。兑换时身份不匹配即
+// 烧掉凭证且不计登录限流（防 tmp 被截获后从别的 IP 兑换，也防拿别人的
+// tmp 刷失败次数锁人）。绑定表与 totpTmp 同由 totpTmpMu 守护。
+type totpTmpBinding struct {
+	identity string
+	exp      time.Time
+}
+
+func (s *Server) totpChallengePutBound(tok string, ch totpChallenge, identity string) {
+	s.totpTmpMu.Lock()
+	defer s.totpTmpMu.Unlock()
+	if s.totpTmp == nil {
+		s.totpTmp = map[string]totpChallenge{}
+	}
+	if s.totpTmpIP == nil {
+		s.totpTmpIP = map[string]totpTmpBinding{}
+	}
+	now := time.Now()
+	for t, b := range s.totpTmpIP {
+		if now.After(b.exp) {
+			delete(s.totpTmpIP, t)
+			delete(s.totpTmp, t)
+		}
+	}
+	s.totpTmp[tok] = ch
+	s.totpTmpIP[tok] = totpTmpBinding{identity: identity, exp: ch.exp}
+}
+
+// totpChallengeTakeBound：一次性取走并校验绑定身份。无论成败都删
+// （烧掉）；不存在、过期、无绑定、身份不匹配一律按无效凭证处理，
+// 调用方统一回“验证已过期”文案，不泄露是哪一种。
+func (s *Server) totpChallengeTakeBound(tok, identity string) (totpChallenge, bool) {
+	s.totpTmpMu.Lock()
+	defer s.totpTmpMu.Unlock()
+	ch, ok := s.totpTmp[tok]
+	b, bound := s.totpTmpIP[tok]
+	delete(s.totpTmp, tok)
+	delete(s.totpTmpIP, tok)
+	if !ok || !bound || b.identity != identity || time.Now().After(ch.exp) {
+		return totpChallenge{}, false
+	}
+	return ch, true
+}
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
@@ -670,13 +737,16 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 400, "请求格式不对")
 		return
 	}
-	if remaining := s.loginLockRemaining(clientIPOf(r)); remaining > 0 {
+	// 身份键管限流/信任/凭证绑定，特权只认直连回环（见 panel_access.go）。
+	identity := identityKeyOf(r)
+	privileged := isPrivilegedLoopback(r)
+	if remaining := s.loginLockRemaining(identity); remaining > 0 {
 		errJSON(w, 429, loginLockedMessage(remaining))
 		return
 	}
 	hash, err := s.app.Store.GetUser(body.Username)
 	if err == nil && !isBcryptHash(hash) {
-		failures := s.loginFailed(clientIPOf(r))
+		failures := s.loginFailed(identity)
 		errJSON(w, 401, loginFailureMessage("账号密码已损坏，请用本机 CLI（sssingbox admin reset）重置密码", failures))
 		return
 	}
@@ -691,7 +761,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
-		failures := s.loginFailed(clientIPOf(r))
+		failures := s.loginFailed(identity)
 		if passwordMatchesExisting {
 			errJSON(w, 401, loginFailureMessage("用户名错误", failures))
 		} else {
@@ -700,27 +770,28 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(body.Password)) != nil {
-		failures := s.loginFailed(clientIPOf(r))
+		failures := s.loginFailed(identity)
 		errJSON(w, 401, loginFailureMessage("密码错误", failures))
 		return
 	}
 	// 密码对了还不能清失败计数：若还要过 2FA，动态码输错应与此前失败
 	// 连续计数；完整登录成功（免 2FA 或 2FA 通过）时才清零。
 	totpState, _ := s.totpSecretRead("totp_secret")
-	if !isLoopbackIP(clientIPOf(r)) && totpState == totpSecretBroken {
+	if !privileged && totpState == totpSecretBroken {
 		errJSON(w, 500, "二次验证密钥损坏，请用本机 SSH 菜单关闭二次验证后重新开通")
 		return
 	}
-	if totpState == totpSecretOK && !isLoopbackIP(clientIPOf(r)) && !s.totpIPVerified(clientIPOf(r)) {
+	if totpState == totpSecretOK && !privileged && !s.totpIdentityVerified(identity) {
 		tmp := randToken()
-		s.totpChallengePut(tmp, totpChallenge{username: body.Username, remember: body.Remember, exp: time.Now().Add(5 * time.Minute)})
+		s.totpChallengePutBound(tmp, totpChallenge{username: body.Username, remember: body.Remember, exp: time.Now().Add(5 * time.Minute)}, identity)
 		okJSON(w, map[string]interface{}{"need_2fa": true, "tmp": tmp})
 		return
 	}
-	s.loginSucceeded(clientIPOf(r))
-	if totpState == totpSecretOK && !isLoopbackIP(clientIPOf(r)) {
-		// 已验证 IP 登录成功时刷新为长期信任，旧版 30 天条目也一并转换。
-		s.totpMarkIP(clientIPOf(r))
+	s.loginSucceeded(identity)
+	if totpState == totpSecretOK && !privileged {
+		// 已验证身份登录成功时刷新为长期信任，旧版 30 天条目也一并转换；
+		// 哨兵键不写信任（totpMarkIdentity 内拦）。
+		s.totpMarkIdentity(identity)
 	}
 	exp := time.Now().Add(24 * time.Hour)
 	maxAge := 86400
@@ -749,13 +820,16 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 400, "请求格式不对")
 		return
 	}
-	if remaining := s.loginLockRemaining(clientIPOf(r)); remaining > 0 {
-		errJSON(w, 429, loginLockedMessage(remaining))
-		return
-	}
-	ch, ok := s.totpChallengeTake(body.Tmp)
+	identity := identityKeyOf(r)
+	// 先取凭证（一次性，身份不匹配也烧掉且不计限流），再查锁定：
+	// 锁定期内 tmp 本就 5 分钟过期，烧掉不影响重新登录。
+	ch, ok := s.totpChallengeTakeBound(body.Tmp, identity)
 	if !ok {
 		errJSON(w, 401, "验证已过期，请重新登录")
+		return
+	}
+	if remaining := s.loginLockRemaining(identity); remaining > 0 {
+		errJSON(w, 429, loginLockedMessage(remaining))
 		return
 	}
 	totpState, secret := s.totpSecretRead("totp_secret")
@@ -770,11 +844,11 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 		passed = true
 	}
 	if !passed {
-		failures := s.loginFailed(clientIPOf(r))
+		failures := s.loginFailed(identity)
 		errJSON(w, 401, loginFailureMessage("动态码错误", failures))
 		return
 	}
-	s.loginSucceeded(clientIPOf(r))
+	s.loginSucceeded(identity)
 	exp := time.Now().Add(24 * time.Hour)
 	maxAge := 86400
 	if ch.remember {
@@ -786,11 +860,19 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 	s.sessions[tok] = session{username: ch.username, exp: exp, created: time.Now(), remember: ch.remember}
 	s.sessMu.Unlock()
 	s.writeSessionCookie(w, r, tok, maxAge)
-	s.totpMarkIP(clientIPOf(r))
+	s.totpMarkIdentity(identity)
 	okJSON(w, map[string]interface{}{"username": ch.username})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		errJSON(w, 405, "方法不允许")
+		return
+	}
+	if !checkSameOrigin(r) {
+		errJSON(w, 403, "跨站请求被拒绝")
+		return
+	}
 	if c, err := r.Cookie("sssingbox_session"); err == nil {
 		s.sessMu.Lock()
 		delete(s.sessions, c.Value)
@@ -956,7 +1038,6 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 		RateDown   int64  `json:"rate_down"`
 		TCPConns   int    `json:"tcp_conns"`
 		UDPConns   int    `json:"udp_conns"`
-		Online     int    `json:"online"`
 		QuotaMode  string `json:"quota_mode"`
 		QuotaBytes int64  `json:"quota_bytes"`
 	}
@@ -983,7 +1064,6 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		running := s.app.Sup.Status("sing-box").Running && in.Enabled
-		online := 0
 		link, tme := s.inboundLinks(in)
 		link6, _ := s.inboundLinks6(in)
 		nodes = append(nodes, node{
@@ -993,7 +1073,7 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 			Link: link, Link6: link6, TmeLink: tme,
 			TodayUp: d[0], TodayDown: d[1], MonthUp: m[0], MonthDown: m[1],
 			TotalUp: t[0], TotalDown: t[1], RateUp: rt[0], RateDown: rt[1],
-			TCPConns: tcp, UDPConns: udp, Online: online,
+			TCPConns: tcp, UDPConns: udp,
 		})
 		tTodayUp += d[0]
 		tTodayDown += d[1]
@@ -2196,6 +2276,12 @@ func (s *Server) handleInboundAction(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				in.Port = *body.Port
+			}
+			if body.Enabled != nil && *body.Enabled {
+				if err := proxy.ValidateInboundEnable(in.Protocol); err != nil {
+					errJSON(w, 400, err.Error())
+					return
+				}
 			}
 			if body.Enabled != nil {
 				in.Enabled = *body.Enabled
@@ -3438,7 +3524,7 @@ func (s *Server) handleSettingsAction(w http.ResponseWriter, r *http.Request) {
 			errJSON(w, 405, "method")
 			return
 		}
-		if !isLoopbackIP(clientIPOf(r)) {
+		if !isPrivilegedLoopback(r) {
 			errJSON(w, 403, "本机改密码只能在本机 SSH 里操作")
 			return
 		}

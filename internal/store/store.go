@@ -304,17 +304,30 @@ func ProtocolsShareTransport(a, b string) bool {
 	return false
 }
 
+// PortInUse fail-closed：查不到不等于没占用。库读失败（连接已关、
+// 表损坏、扫描出错）时一律按“占用”返回，宁可让建/改节点这一次
+// 被拦下报错，也不能放行出两个同端口同传输的入站让 sing-box
+// 起不来。旧实现查询出错直接 return false，是 fail-open。
 func (s *Store) PortInUse(port int, protocol string, excludeID string) bool {
+	if s == nil || s.db == nil {
+		return true
+	}
 	rows, err := s.db.Query("SELECT protocol FROM inbounds WHERE port=? AND id!=?", port, excludeID)
 	if err != nil {
-		return false
+		return true
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var p string
-		if err := rows.Scan(&p); err == nil && ProtocolsShareTransport(p, protocol) {
+		if err := rows.Scan(&p); err != nil {
 			return true
 		}
+		if ProtocolsShareTransport(p, protocol) {
+			return true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return true
 	}
 	return false
 }

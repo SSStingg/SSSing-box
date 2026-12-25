@@ -5,7 +5,8 @@ package server
 // 新装默认随机 5 位小写英文（初始设置时生成）；老面板升级后路径为空，
 // 仍走根目录（不锁死老用户），去设置页设一个立即生效，不用重启。
 // 订阅链接（/sub/<token>）不进路径门：token 本身就是密钥。
-// 本机回环（SSH 菜单、安装器）不进路径门：能登本机的人已经有 root。
+// 直连回环（SSH 菜单、安装器）不进路径门：能登本机的人已经有 root。
+// 经本机反代转发的请求带转发头，不算直连回环，照样进路径门（见下）。
 
 import (
 	crand "crypto/rand"
@@ -151,7 +152,7 @@ func manualRestartCmd(dataDir, binPath string, newPort int) string {
 	return binPath + " -data " + dataDir + " -port " + strconv.Itoa(newPort)
 }
 
-// clientIPOf：只认 RemoteAddr，不认 X-Forwarded-For（那是能伪造的）。
+// clientIPOf：TCP 对端地址（RemoteAddr 的 host 部分），不读任何转发头。
 func clientIPOf(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -165,14 +166,129 @@ func isLoopbackIP(ip string) bool {
 	return p != nil && p.IsLoopback()
 }
 
+// ---------- 回环特权与身份键 ----------
+// 面板常被本机反代（nginx/龟甲）转发：此时 RemoteAddr 是回环，但请求
+// 实际来自外网。两件事必须分开认：
+//
+//   - 特权（跳 2FA、CSRF 放行、面板开关/防扫路径绕过、回环限定端点）
+//     只认直连回环且不带任何转发头——带了转发头就说明中间隔着反代，
+//     一律降级为普通外网请求。SSH 菜单/安装器直连 127.0.0.1 不带
+//     转发头，不受影响。
+//   - 身份键（登录限流、2FA 已验证 IP 信任、tmp 凭证绑定）经回环
+//     反代时读转发头里的真实 IP，否则所有反代用户共用 127.0.0.1 一把
+//     钥匙：一人输错锁全员、一人验过 2FA 全员免验。外网直连时转发头
+//     可伪造，一律忽略，身份键就是 RemoteAddr（生产直连零影响）。
+
+// forwardingHeaders：任一出现即判定请求经反代转发（或试图伪造转发）。
+var forwardingHeaders = []string{
+	"Forwarded",
+	"X-Forwarded-For",
+	"X-Forwarded-Host",
+	"X-Forwarded-Proto",
+	"X-Forwarded-Port",
+	"X-Forwarded-Server",
+	"X-Forwarded-Ssl",
+	"X-Real-IP",
+	"X-Client-IP",
+	"True-Client-IP",
+	"CF-Connecting-IP",
+	"X-Cluster-Client-IP",
+	"X-Original-Forwarded-For",
+	"Via",
+}
+
+func hasForwardingHeaders(r *http.Request) bool {
+	for name := range r.Header {
+		for _, h := range forwardingHeaders {
+			if strings.EqualFold(name, h) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isPrivilegedLoopback：直连回环且无任何转发头，才享有本机特权。
+func isPrivilegedLoopback(r *http.Request) bool {
+	return isLoopbackIP(clientIPOf(r)) && !hasForwardingHeaders(r)
+}
+
+// identitySentinelKey：经回环反代但拿不到可信真实 IP（转发头缺失、
+// 非法或回环值）时的身份键。它是独立的限流桶：这类请求输错照样累计
+// 锁定，但锁的是哨兵桶，不锁直连回环的 CLI；哨兵键永不写 2FA 信任、
+// 永不命中已验证 IP，否则所有身份不明的反代请求会共享免验。
+const identitySentinelKey = "\x00proxied-unknown"
+
+// identityKeyOf：登录限流/2FA 信任/tmp 绑定的身份键。
+// 外网直连忽略转发头；直连回环（无转发头）用回环地址本身；
+// 回环反代优先 X-Real-IP，其次 X-Forwarded-For 最后一跳
+// （最后一跳是紧邻本机反代写入的，前面各跳可被客户端伪造）。
+func identityKeyOf(r *http.Request) string {
+	remote := clientIPOf(r)
+	if !isLoopbackIP(remote) || !hasForwardingHeaders(r) {
+		return remote
+	}
+	if v := lastForwardedValue(r.Header.Values("X-Real-IP")); v != "" {
+		return forwardedIdentity(v)
+	}
+	if v := lastForwardedValue(r.Header.Values("X-Forwarded-For")); v != "" {
+		return forwardedIdentity(v)
+	}
+	return identitySentinelKey
+}
+
+// lastForwardedValue：多个同名头与逗号列表合并后取最后一跳。
+func lastForwardedValue(values []string) string {
+	joined := strings.Join(values, ",")
+	if strings.TrimSpace(joined) == "" {
+		return ""
+	}
+	parts := strings.Split(joined, ",")
+	return strings.TrimSpace(parts[len(parts)-1])
+}
+
+// forwardedIdentity：校验转发头里的 IP；非法、回环、未指定地址一律
+// 落哨兵键，绝不冒充本机身份。
+func forwardedIdentity(v string) string {
+	host := v
+	if h, _, err := net.SplitHostPort(v); err == nil {
+		host = h
+	} else {
+		host = strings.Trim(v, "[]")
+	}
+	ip := net.ParseIP(strings.TrimSpace(host))
+	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
+		return identitySentinelKey
+	}
+	return ip.String()
+}
+
+// identityTrustable：该身份键能不能写/命中 2FA 已验证 IP 信任。
+// 哨兵键与回环地址都不行（回环直连本就跳 2FA，无需也不该留信任条目，
+// 免得反代身份不明时蹭上）。
+func identityTrustable(key string) bool {
+	return key != "" && key != identitySentinelKey && !isLoopbackIP(key)
+}
+
+func (s *Server) totpMarkIdentity(key string) {
+	if identityTrustable(key) {
+		s.totpMarkIP(key)
+	}
+}
+
+func (s *Server) totpIdentityVerified(key string) bool {
+	return identityTrustable(key) && s.totpIPVerified(key)
+}
+
 // panelPath：当前根路径（去头尾斜杠），空 = 根目录模式。
 func (s *Server) panelPath() string {
 	return strings.Trim(s.app.Store.GetSetting("panel_path"), "/")
 }
 
 // panelDisabled：面板访问是否已关闭（默认开启）。关闭后只挡外网请求，
-// 订阅（/sub/）与本机回环（SSH 菜单、安装器）不受影响，代理照常跑。
-// 开关立即生效，不用重启；本机回环永远能进，SSH 菜单随时能再打开。
+// 订阅（/sub/）与直连回环（SSH 菜单、安装器）不受影响，代理照常跑；
+// 经本机反代转发的请求带转发头，按外网挡。开关立即生效，不用重启；
+// 直连回环永远能进，SSH 菜单随时能再打开。
 func (s *Server) panelDisabled() bool {
 	return s.app.Store.GetSetting("panel_disabled") == "1"
 }
@@ -193,8 +309,8 @@ func (s *Server) panelPathGate(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if isLoopbackIP(clientIPOf(r)) {
-			// 回环同样要剥前缀：否则本机用带路径地址打开时，
+		if isPrivilegedLoopback(r) {
+			// 直连回环同样要剥前缀：否则本机用带路径地址打开时，
 			// 内层路由拿着 /<路径>/api/... 找不到文件（实测抓到的 bug）。
 			if p := s.panelPath(); p != "" {
 				prefix := "/" + p
@@ -234,7 +350,7 @@ func (s *Server) panelPathGate(next http.Handler) http.Handler {
 
 func randPanelPath() string {
 	const letters = "abcdefghijklmnopqrstuvwxyz"
-	b := make([]byte, 5)
+	b := make([]byte, 8)
 	_, _ = crand.Read(b)
 	for i := range b {
 		b[i] = letters[int(b[i])%len(letters)]

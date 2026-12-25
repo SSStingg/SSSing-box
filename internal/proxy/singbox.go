@@ -619,6 +619,9 @@ func xrayTLSOutbound(ss map[string]interface{}) (map[string]interface{}, error) 
 	switch sec {
 	case "reality":
 		rs := sbMap(ss, "realitySettings")
+		if sbStr(rs, "publicKey") == "" {
+			return nil, errRealityNoPBK()
+		}
 		tls := map[string]interface{}{
 			"enabled": true,
 			"reality": map[string]interface{}{
@@ -665,20 +668,14 @@ func xrayTransportOutbound(ss map[string]interface{}) (map[string]interface{}, e
 	netw := sbStr(ss, "network")
 	switch netw {
 	case "tcp":
+		// Xray tcp 伪装头（header type http 等）sing-box/clash 都不支持：
+		// 以前把 http 伪装头误转成 sing-box 的 http（h2）传输，节点存量
+		// 配置走到这里必须明确报错，不能再静默误转。Snell obfs=http
+		// 不经此路（snell 分支单独处理），不会被误拦。
 		ts := sbMap(ss, "tcpSettings")
 		header := sbMap(ts, "header")
-		if sbStr(header, "type") == "http" {
-			req := sbMap(header, "request")
-			var host, path string
-			if hm, ok := req["headers"].(map[string]interface{}); ok {
-				if h, ok := hm["Host"].([]interface{}); ok && len(h) > 0 {
-					host, _ = h[0].(string)
-				}
-			}
-			if ps, ok := req["path"].([]interface{}); ok && len(ps) > 0 {
-				path, _ = ps[0].(string)
-			}
-			return httpTransport(host, path), nil
+		if ht := sbStr(header, "type"); ht != "" && ht != "none" {
+			return nil, errTCPHeaderType(ht)
 		}
 		return nil, nil
 	case "ws":

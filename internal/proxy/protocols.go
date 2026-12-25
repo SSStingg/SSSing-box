@@ -389,6 +389,18 @@ PersistentKeepalive = 25
 
 // ---------- Dokodemo-door ----------
 
+// ValidateInboundEnable：启用入站前的协议拦截。Dokodemo-door 已退役
+// （sing-box 不支持），以前启用它表面成功、Apply 时被静默禁用，用户
+// 以为开着其实没开。启用入口应先调这里明确报错；Apply 里的静默禁用
+// 保留作存量兜底（老记录 enabled=true 时不炸全站）。错误文案复用
+// 面板已有词条，16 语言词典里都有。
+func ValidateInboundEnable(protocol string) error {
+	if protocol == "dokodemo" {
+		return fmt.Errorf("Dokodemo-door（已退役，sing-box 不支持）")
+	}
+	return nil
+}
+
 // ---------- B-node address (for latency probe) ----------
 
 // BNodeHostPort 从一条 B 节点链接里抠出要测活的主机和端口，
@@ -404,17 +416,34 @@ func BNodeHostPort(link string) (string, int, error) {
 		rest := strings.TrimPrefix(link, "ss://")
 		rest = strings.SplitN(rest, "#", 2)[0]
 		rest = strings.SplitN(rest, "?", 2)[0]
-		if !strings.Contains(rest, "@") {
-			raw, err := base64.RawURLEncoding.DecodeString(rest)
-			if err != nil {
-				raw, err = base64.URLEncoding.DecodeString(rest)
+		if at := strings.LastIndex(rest, "@"); at >= 0 {
+			// userinfo 形：userinfo 可能是标准 base64（含 /），通用 URL
+			// 解析会把 / 当路径分隔、host 抠错，手动切 @ 后的 host:port。
+			hp := strings.TrimSuffix(rest[at+1:], "/")
+			if h, p, err := net.SplitHostPort(hp); err == nil {
+				if port, _ := strconv.Atoi(p); h != "" && port != 0 {
+					return h, port, nil
+				}
+			}
+		} else {
+			// 整段形：与 parseSS 共用 decodeSSBase64（URL-safe 与标准
+			// base64 都试），末尾 / 先原样解、解不开再剥掉重试。
+			raw, err := decodeSSBase64(rest)
+			if err != nil && strings.HasSuffix(rest, "/") {
+				raw, err = decodeSSBase64(strings.TrimSuffix(rest, "/"))
 			}
 			if err == nil {
 				if at := strings.LastIndex(string(raw), "@"); at >= 0 {
-					if h, p, err := net.SplitHostPort(string(raw)[at+1:]); err == nil {
-						if port, _ := strconv.Atoi(p); h != "" && port != 0 {
-							return h, port, nil
+					hp := string(raw)[at+1:]
+					h, p, err := net.SplitHostPort(hp)
+					if err != nil {
+						if idx := strings.LastIndex(hp, ":"); idx > 0 {
+							h = strings.Trim(hp[:idx], "[]")
+							p = hp[idx+1:]
 						}
+					}
+					if port, _ := strconv.Atoi(p); h != "" && port != 0 {
+						return h, port, nil
 					}
 				}
 			}
