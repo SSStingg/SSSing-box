@@ -58,6 +58,12 @@ Une compilation sans version donne une compilation de développement (dev), et l
 
 ## Historique des versions
 
+### v1.0.7 (2026-12-26)
+
+- Derrière un proxy inverse, l'identité client préfère le dernier saut X-Forwarded-For à X-Real-IP, afin qu'un X-Real-IP transmis ne puisse plus être falsifié pour contourner la limite de connexion ou la confiance 2FA.
+- Les requêtes via proxy sans en-tête IP client partagent un groupe sentinelle verrouillé 2 minutes au lieu de 60, pour que les échecs d'une personne ne bloquent pas tout le monde.
+- La connexion et l'étape 2FA exigent une requête de même origine (protection CSRF de connexion).
+
 ### v1.0.6 (2026-12-25)
 
 - Confiance loopback durcie derrière un proxy inverse local, identifiants temporaires 2FA liés à l'IP du client et protection anti-rejeu TOTP ajoutée.

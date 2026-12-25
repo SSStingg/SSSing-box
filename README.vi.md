@@ -58,6 +58,12 @@ Một bản xây dựng không có phiên bản sẽ trở thành bản dựng d
 
 ## Lịch sử phiên bản
 
+### v1.0.7 (2026-12-26)
+
+- Sau reverse proxy, danh tính máy khách ưu tiên chặng cuối X-Forwarded-For hơn X-Real-IP, để X-Real-IP được chuyển tiếp không thể giả mạo nhằm vượt giới hạn đăng nhập hoặc niềm tin 2FA.
+- Yêu cầu qua proxy không có tiêu đề IP máy khách dùng chung nhóm sentinel, khóa 2 phút thay vì 60, để lỗi của một người không khóa tất cả.
+- Đăng nhập và bước 2FA yêu cầu yêu cầu cùng nguồn (chống CSRF đăng nhập).
+
 ### v1.0.6 (2026-12-25)
 
 - Siết chặt niềm tin loopback sau reverse proxy cục bộ, gắn thông tin xác thực tạm thời 2FA với IP máy khách và thêm chống phát lại TOTP.

@@ -58,6 +58,12 @@ Sürümü olmayan bir derleme, geliştirme derlemesi (dev build) olur ve çevrim
 
 ## Sürüm geçmişi
 
+### v1.0.7 (2026-12-26)
+
+- Ters proxy arkasında istemci kimliği artık X-Real-IP yerine X-Forwarded-For'un son atlamasını tercih eder; iletilen X-Real-IP taklit edilerek giriş sınırı veya 2FA güveni aşılamaz.
+- İstemci IP başlığı olmayan proxy istekleri ortak bir nöbetçi grup paylaşır ve kilit 60 yerine 2 dakikadır; bir kişinin hatası herkesi kilitlemez.
+- Giriş ve 2FA adımı aynı kaynaklı istek gerektirir (giriş CSRF koruması).
+
 ### v1.0.6 (2026-12-25)
 
 - Yerel ters proxy arkasında loopback güveni sertleştirildi, 2FA geçici kimlik bilgileri istemci IP'sine bağlandı ve TOTP tekrar koruması eklendi.

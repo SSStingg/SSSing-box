@@ -221,17 +221,20 @@ const identitySentinelKey = "\x00proxied-unknown"
 
 // identityKeyOf：登录限流/2FA 信任/tmp 绑定的身份键。
 // 外网直连忽略转发头；直连回环（无转发头）用回环地址本身；
-// 回环反代优先 X-Real-IP，其次 X-Forwarded-For 最后一跳
-// （最后一跳是紧邻本机反代写入的，前面各跳可被客户端伪造）。
+// 回环反代优先 X-Forwarded-For 最后一跳，其次 X-Real-IP。
+// XFF 有「反代追加」的通用惯例（$proxy_add_x_forwarded_for），
+// 最后一跳是紧邻本机反代写入的、前面各跳可被客户端伪造；
+// X-Real-IP 没有 append 惯例，常见反代会把客户端自带的头原样透传，
+// 优先用它会让客户端任意轮换伪造身份绕过限流与 2FA 信任，故降为次选。
 func identityKeyOf(r *http.Request) string {
 	remote := clientIPOf(r)
 	if !isLoopbackIP(remote) || !hasForwardingHeaders(r) {
 		return remote
 	}
-	if v := lastForwardedValue(r.Header.Values("X-Real-IP")); v != "" {
+	if v := lastForwardedValue(r.Header.Values("X-Forwarded-For")); v != "" {
 		return forwardedIdentity(v)
 	}
-	if v := lastForwardedValue(r.Header.Values("X-Forwarded-For")); v != "" {
+	if v := lastForwardedValue(r.Header.Values("X-Real-IP")); v != "" {
 		return forwardedIdentity(v)
 	}
 	return identitySentinelKey

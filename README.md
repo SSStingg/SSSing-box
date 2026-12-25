@@ -58,6 +58,12 @@ A build without a version comes out as a dev build, and online updates refuse de
 
 ## Changelog
 
+### v1.0.7 (2026-12-26)
+
+- Behind a reverse proxy, the client identity now prefers the last X-Forwarded-For hop over X-Real-IP, so a passed-through X-Real-IP can no longer be spoofed to bypass login rate limiting or 2FA trust.
+- Requests arriving through a proxy without any client-IP header share a sentinel bucket whose lockout is now 2 minutes instead of 60, so one person's failed logins cannot lock out everyone behind the proxy.
+- Login and the 2FA step now require a same-origin request (login CSRF protection).
+
 ### v1.0.6 (2026-12-25)
 
 - Hardened loopback trust behind a local reverse proxy, bound 2FA temporary credentials to the client IP, and added TOTP replay protection.

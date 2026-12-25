@@ -79,6 +79,17 @@ func loginLockedMessage(remaining time.Duration) string {
 	return fmt.Sprintf("登录失败次数过多，已锁定，请 %d 分钟后再试", minutes)
 }
 
+// loginLockPeriodFor：身份键对应的锁定时长。哨兵键（回环反代下拿不到
+// 可信真实 IP 的所有请求共享一个失败计数桶）用短锁定：长锁定会让单个
+// 客户端故意输错密码把整个反代入口的所有用户锁在门外（跨用户 DoS），
+// 短锁定把代价压到攻击者必须持续打、正常用户最多等几分钟即可重试。
+func loginLockPeriodFor(ip string) time.Duration {
+	if ip == identitySentinelKey {
+		return 2 * time.Minute
+	}
+	return loginLockPeriod
+}
+
 // loginFailed 记录一次失败，返回本次失败后的累计次数。
 func (s *Server) loginFailed(ip string) int {
 	if ip == "" {
@@ -119,17 +130,18 @@ func (s *Server) loginFailed(ip string) int {
 	}
 	st.count++
 	if st.count >= loginMaxFails {
-		st.lockedUntil = now.Add(loginLockPeriod)
+		st.lockedUntil = now.Add(loginLockPeriodFor(ip))
 	}
 	return st.count
 }
 
 // loginFailureMessage：把具体错误原因与剩余次数拼成用户能看懂的一句话。
-func loginFailureMessage(reason string, failures int) string {
+func loginFailureMessage(reason string, failures int, lock time.Duration) string {
+	minutes := int((lock + time.Minute - 1) / time.Minute)
 	if failures >= loginMaxFails {
-		return fmt.Sprintf("%s，连续输错 %d 次，已锁定 60 分钟，请 60 分钟后再试", reason, loginMaxFails)
+		return fmt.Sprintf("%s，连续输错 %d 次，已锁定 %d 分钟，请 %d 分钟后再试", reason, loginMaxFails, minutes, minutes)
 	}
-	return fmt.Sprintf("%s，再输错 %d 次将锁定 60 分钟", reason, loginMaxFails-failures)
+	return fmt.Sprintf("%s，再输错 %d 次将锁定 %d 分钟", reason, loginMaxFails-failures, minutes)
 }
 
 func (s *Server) loginSucceeded(ip string) {
@@ -728,6 +740,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 405, "method")
 		return
 	}
+	// 登录端点同样要防 login CSRF（跨站表单/fetch 盲打登录）。
+	if !checkSameOrigin(r) {
+		errJSON(w, 403, "跨站请求被拒绝")
+		return
+	}
 	var body struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -747,7 +764,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	hash, err := s.app.Store.GetUser(body.Username)
 	if err == nil && !isBcryptHash(hash) {
 		failures := s.loginFailed(identity)
-		errJSON(w, 401, loginFailureMessage("账号密码已损坏，请用本机 CLI（sssingbox admin reset）重置密码", failures))
+		errJSON(w, 401, loginFailureMessage("账号密码已损坏，请用本机 CLI（sssingbox admin reset）重置密码", failures, loginLockPeriodFor(identity)))
 		return
 	}
 	if err != nil {
@@ -763,15 +780,15 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		failures := s.loginFailed(identity)
 		if passwordMatchesExisting {
-			errJSON(w, 401, loginFailureMessage("用户名错误", failures))
+			errJSON(w, 401, loginFailureMessage("用户名错误", failures, loginLockPeriodFor(identity)))
 		} else {
-			errJSON(w, 401, loginFailureMessage("用户名不存在，密码错误", failures))
+			errJSON(w, 401, loginFailureMessage("用户名不存在，密码错误", failures, loginLockPeriodFor(identity)))
 		}
 		return
 	}
 	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(body.Password)) != nil {
 		failures := s.loginFailed(identity)
-		errJSON(w, 401, loginFailureMessage("密码错误", failures))
+		errJSON(w, 401, loginFailureMessage("密码错误", failures, loginLockPeriodFor(identity)))
 		return
 	}
 	// 密码对了还不能清失败计数：若还要过 2FA，动态码输错应与此前失败
@@ -812,6 +829,11 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 405, "method")
 		return
 	}
+	// 与 /api/login 一致：防跨站盲打第二步动态码。
+	if !checkSameOrigin(r) {
+		errJSON(w, 403, "跨站请求被拒绝")
+		return
+	}
 	var body struct {
 		Tmp  string `json:"tmp"`
 		Code string `json:"code"`
@@ -845,7 +867,7 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 	}
 	if !passed {
 		failures := s.loginFailed(identity)
-		errJSON(w, 401, loginFailureMessage("动态码错误", failures))
+		errJSON(w, 401, loginFailureMessage("动态码错误", failures, loginLockPeriodFor(identity)))
 		return
 	}
 	s.loginSucceeded(identity)

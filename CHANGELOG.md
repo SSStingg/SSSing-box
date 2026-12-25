@@ -2,6 +2,12 @@
 
 # Changelog
 
+## 1.0.7 (2026-12-26)
+
+- Behind a reverse proxy, the client identity key now prefers the last X-Forwarded-For hop over X-Real-IP. A proxy that passes through a client-supplied X-Real-IP can no longer be used to spoof the identity used for login rate limiting and 2FA trust. Configure the proxy to append to X-Forwarded-For (`$proxy_add_x_forwarded_for`) for this to hold.
+- Requests arriving through a proxy without any client-IP header share a sentinel identity bucket; its lockout is now 2 minutes instead of 60, so failed logins from one person cannot lock out everyone behind the proxy.
+- Login and the 2FA step now require a same-origin request (login CSRF protection).
+
 ## 1.0.6 (2026-12-25)
 
 - Hardened loopback trust behind a local reverse proxy: privileges now require a direct loopback connection with no forwarding headers; identity keys (login rate limiting, 2FA trust, temporary-credential binding) read X-Real-IP / the last X-Forwarded-For hop only from a loopback peer, and invalid or loopback values fall to a sentinel key. Forged headers from the public internet are ignored.

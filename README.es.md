@@ -58,6 +58,12 @@ Una compilación sin versión resulta en una compilación de desarrollo (dev), y
 
 ## Historial de versiones
 
+### v1.0.7 (2026-12-26)
+
+- Tras un proxy inverso, la identidad del cliente prefiere el último salto de X-Forwarded-For sobre X-Real-IP, para que un X-Real-IP reenviado no pueda falsificarse y saltar el límite de inicio de sesión o la confianza 2FA.
+- Las solicitudes por proxy sin cabecera de IP comparten un grupo centinela con bloqueo de 2 minutos en vez de 60, para que los fallos de una persona no bloqueen a todos.
+- El inicio de sesión y el paso 2FA requieren una solicitud del mismo origen (protección CSRF de inicio de sesión).
+
 ### v1.0.6 (2026-12-25)
 
 - Se endureció la confianza loopback tras un proxy inverso local, las credenciales temporales 2FA se vincularon a la IP del cliente y se añadió protección contra repetición TOTP.

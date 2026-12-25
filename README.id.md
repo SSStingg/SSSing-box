@@ -58,6 +58,12 @@ Build tanpa versi akan menjadi build dev, dan pembaruan daring menolak build dev
 
 ## Riwayat versi
 
+### v1.0.7 (2026-12-26)
+
+- Di belakang reverse proxy, identitas klien kini mengutamakan hop terakhir X-Forwarded-For daripada X-Real-IP, sehingga X-Real-IP yang diteruskan tidak dapat dipalsukan untuk melewati batas login atau kepercayaan 2FA.
+- Permintaan proxy tanpa header IP klien berbagi grup sentinel dengan kunci 2 menit, bukan 60, agar kegagalan satu orang tidak mengunci semua.
+- Login dan langkah 2FA memerlukan permintaan asal yang sama (perlindungan CSRF login).
+
 ### v1.0.6 (2026-12-25)
 
 - Kepercayaan loopback di belakang reverse proxy lokal diperketat, kredensial sementara 2FA diikat ke IP klien, dan perlindungan replay TOTP ditambahkan.
