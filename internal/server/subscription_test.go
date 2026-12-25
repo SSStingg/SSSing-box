@@ -1,9 +1,11 @@
 package server
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"sssingbox/internal/store"
+	"strings"
 	"testing"
 )
 
@@ -51,5 +53,36 @@ func TestSubLink6SkipsMultiline(t *testing.T) {
 		if got := s.subLink6(&store.Inbound{Protocol: proto}); got != "" {
 			t.Fatalf("%s 的 v6 行必须为空，实际 %q", proto, got)
 		}
+	}
+}
+
+// TestSubChainNameInAllFormats：链名要进全部三种订阅格式（与 base64 一致）。
+// 2026-11-18：base64 早有链名副本，sing-box/Clash 漏了，补上。
+func TestSubChainNameInAllFormats(t *testing.T) {
+	s, st := setupChainTestServer(t)
+	_ = st.UpsertInbound(&store.Inbound{ID: "in-vless", Name: "VLESS-443", Protocol: "vless", Port: 443, Address: "1.2.3.4", Config: `{"uuid":"11111111-2222-3333-4444-555555555555"}`, Enabled: true})
+	_ = st.UpsertChain(&store.Chain{ID: "ch-1", Name: "VLESS-VLESS", InboundID: "in-vless", Mode: "split", Routes: []store.ChainRoute{{BNodeID: "b1", List: "example.com"}}, Enabled: true})
+	locals, bnodes := s.collectSubNodes(nil)
+
+	links, err := base64.StdEncoding.DecodeString(s.renderSubLinks(locals, bnodes, nil))
+	if err != nil {
+		t.Fatalf("base64 订阅解码失败：%v", err)
+	}
+	if !strings.Contains(string(links), "VLESS-VLESS") {
+		t.Fatalf("base64 订阅缺链名：\n%s", links)
+	}
+	sb, err := s.renderSubSingBox(locals, bnodes)
+	if err != nil {
+		t.Fatalf("sing-box 订阅生成失败：%v", err)
+	}
+	if !strings.Contains(string(sb), `"tag": "VLESS-VLESS"`) {
+		t.Fatalf("sing-box 订阅缺链名：\n%s", sb)
+	}
+	cl, err := s.renderSubClash(locals)
+	if err != nil {
+		t.Fatalf("Clash 订阅生成失败：%v", err)
+	}
+	if !strings.Contains(string(cl), "name: VLESS-VLESS") {
+		t.Fatalf("Clash 订阅缺链名：\n%s", cl)
 	}
 }

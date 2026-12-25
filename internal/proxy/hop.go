@@ -75,6 +75,7 @@ const HopTable = "sssingbox-hop"
 //     on the NIC for this host's IP.
 //   - output: locally generated packets to this host's own IP — a client
 //     running on the same machine (and the panel's own self-test).
+//
 // Without the output chain, a same-machine client would bypass the
 // redirect entirely (local traffic never traverses prerouting).
 // fib daddr type local is load-bearing on both: without it, the output

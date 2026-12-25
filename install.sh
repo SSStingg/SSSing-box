@@ -6,6 +6,7 @@
 #   （bash 也一样；脚本是 POSIX sh，dash / busybox ash 都能跑，OpenWrt 不用装 bash）
 # 自定义（环境变量写在 sh 前面，不设则账号密码都随机生成）：
 #   curl -fsSL https://raw.githubusercontent.com/SSStingg/SSSing-box/main/install.sh | SSSINGBOX_USER=xxxx SSSINGBOX_PASS=xxxx SSSINGBOX_PORT=18081 sh
+# 私仓（Forgejo 私有仓库）：设 SSSINGBOX_TOKEN（只读 token 即可），并用 SSSINGBOX_REPO 指到私仓；取 install.sh 本身也要带 Authorization 头。
 # 本地安装包模式：
 #   sh install.sh --from-file sssingbox-linux-amd64.tar.gz [--port 18081] [--data-dir /var/lib/sssingbox]
 #   安装包是 tar.gz，根目录含一个 sssingbox 二进制。
@@ -36,18 +37,36 @@ LOG_HINT=""
 # ---------- 下载与 HTTP（curl 优先，wget 兜底） ----------
 dl() {
 	# dl URL OUT：下载文件，失败返回非 0（调用方在 if 里或直接调用，set -e 下失败即停，与旧版 curl -fsSL 行为一致）
+	# 私仓：设 SSSINGBOX_TOKEN 后自动带 Authorization 头（只读 token 即可）。
 	if command -v curl >/dev/null 2>&1; then
-		curl -fsSL -o "$2" "$1"
+		if [ -n "${SSSINGBOX_TOKEN:-}" ]; then
+			curl -fsSL -H "Authorization: token $SSSINGBOX_TOKEN" -o "$2" "$1"
+		else
+			curl -fsSL -o "$2" "$1"
+		fi
 	else
-		wget -q -O "$2" "$1"
+		if [ -n "${SSSINGBOX_TOKEN:-}" ]; then
+			wget -q --header="Authorization: token $SSSINGBOX_TOKEN" -O "$2" "$1"
+		else
+			wget -q -O "$2" "$1"
+		fi
 	fi
 }
 dl_out() {
 	# dl_out URL：打到 stdout，失败返回非 0，调用方自行用 || true 处理
+	# 私仓：设 SSSINGBOX_TOKEN 后自动带 Authorization 头（只读 token 即可）。
 	if command -v curl >/dev/null 2>&1; then
-		curl -fsSL "$1"
+		if [ -n "${SSSINGBOX_TOKEN:-}" ]; then
+			curl -fsSL -H "Authorization: token $SSSINGBOX_TOKEN" "$1"
+		else
+			curl -fsSL "$1"
+		fi
 	else
-		wget -qO- "$1"
+		if [ -n "${SSSINGBOX_TOKEN:-}" ]; then
+			wget -q --header="Authorization: token $SSSINGBOX_TOKEN" -O- "$1"
+		else
+			wget -qO- "$1"
+		fi
 	fi
 }
 http_post() {

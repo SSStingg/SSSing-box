@@ -12,15 +12,14 @@ import (
 //   - Snell v6：mihomo 没有 v6（只认 1-5，v5 服务端按 v4 拨号），
 //     v6 节点跳过；服务端 v5 写 version=4。
 //   - Naive：mihomo 没有 naive 类型，但 Naive 线上就是 TLS 之上的
-//     HTTP 代理，按 http + tls 写（3x-ui-naive 同款做法）。
+//     HTTP 代理，按 http + tls 写。
 //   - AnyTLS：mihomo 有 anytls 类型（password/sni/skip-cert-verify）。
-//   - ShadowTLS：没有独立类型，用 ss + plugin shadow-tls
-//     （plugin-opts: host/password/version: 3，版本必须写死，
-//     各家客户端缺省都是 v2）。
+//   - ShadowTLS：用 ss + plugin shadow-tls（version: 3 必须显式写死）。
 //   - WireGuard：mihomo 有 wireguard 类型。
+//   - HTTPUpgrade：mihomo 里走 network: "ws" + ws-opts.v2ray-http-upgrade: true，
+//     不是 network: "httpupgrade"。
 
 // ClashProxy：本地入站 → 一条 mihomo proxies 条目。
-// address/port/sni/name 与 ClientOutbounds 同口径。
 func ClashProxy(protocol, configJSON, address string, port int, sni, name string) (map[string]interface{}, error) {
 	base := func(typ string) map[string]interface{} {
 		return map[string]interface{}{
@@ -43,6 +42,7 @@ func ClashProxy(protocol, configJSON, address string, port int, sni, name string
 		p := base("vless")
 		p["uuid"] = cfg.UUID
 		p["tls"] = true
+		p["udp"] = true
 		switch mode {
 		case "reality":
 			p["servername"] = sni
@@ -63,16 +63,26 @@ func ClashProxy(protocol, configJSON, address string, port int, sni, name string
 			p["server"] = domain
 			p["servername"] = domain
 			p["skip-cert-verify"] = true
-			p["network"] = mode
-			if mode == "ws" {
+			switch mode {
+			case "ws":
+				p["network"] = "ws"
 				p["ws-opts"] = map[string]interface{}{
 					"path":    cfg.Path,
 					"headers": map[string]interface{}{"Host": domain},
 				}
-			} else if mode == "h2" {
+			case "h2":
+				p["network"] = "h2"
 				p["h2-opts"] = map[string]interface{}{
 					"host": []string{domain},
 					"path": cfg.Path,
+				}
+			case "httpupgrade":
+				// mihomo 里 HTTPUpgrade 走 network ws + v2ray-http-upgrade，不是 network httpupgrade。
+				p["network"] = "ws"
+				p["ws-opts"] = map[string]interface{}{
+					"path":               cfg.Path,
+					"headers":            map[string]interface{}{"Host": domain},
+					"v2ray-http-upgrade": true,
 				}
 			}
 		default:
@@ -88,6 +98,7 @@ func ClashProxy(protocol, configJSON, address string, port int, sni, name string
 		p["uuid"] = cfg.UUID
 		p["alterId"] = 0
 		p["cipher"] = "auto"
+		p["udp"] = true
 		switch cfg.Mode {
 		case "tcp", "":
 			p["tls"] = false
@@ -117,12 +128,22 @@ func ClashProxy(protocol, configJSON, address string, port int, sni, name string
 			p["tls"] = true
 			p["servername"] = domain
 			p["skip-cert-verify"] = true
-			p["network"] = cfg.Mode
-			if cfg.Mode == "h2" {
+			switch cfg.Mode {
+			case "h2":
+				p["network"] = "h2"
 				p["h2-opts"] = map[string]interface{}{
 					"host": []string{domain},
 					"path": cfg.Path,
 				}
+			case "httpupgrade":
+				p["network"] = "ws"
+				p["ws-opts"] = map[string]interface{}{
+					"path":               cfg.Path,
+					"headers":            map[string]interface{}{"Host": domain},
+					"v2ray-http-upgrade": true,
+				}
+			case "quic":
+				p["network"] = "quic"
 			}
 		default:
 			return nil, fmt.Errorf("不支持的 VMess 档位：%s", cfg.Mode)
@@ -140,6 +161,7 @@ func ClashProxy(protocol, configJSON, address string, port int, sni, name string
 		p := base("trojan")
 		p["password"] = cfg.Password
 		p["tls"] = true
+		p["udp"] = true
 		switch mode {
 		case "reality":
 			p["sni"] = sni
@@ -162,11 +184,18 @@ func ClashProxy(protocol, configJSON, address string, port int, sni, name string
 			p["server"] = domain
 			p["sni"] = domain
 			p["skip-cert-verify"] = true
-			p["network"] = mode
 			if mode == "h2" {
+				p["network"] = "h2"
 				p["h2-opts"] = map[string]interface{}{
 					"host": []string{domain},
 					"path": cfg.Path,
+				}
+			} else {
+				p["network"] = "ws"
+				p["ws-opts"] = map[string]interface{}{
+					"path":               cfg.Path,
+					"headers":            map[string]interface{}{"Host": domain},
+					"v2ray-http-upgrade": true,
 				}
 			}
 		default:
@@ -245,6 +274,7 @@ func ClashProxy(protocol, configJSON, address string, port int, sni, name string
 		p["sni"] = sni
 		p["client-fingerprint"] = "chrome"
 		p["skip-cert-verify"] = true
+		p["udp"] = true
 		return p, nil
 	case "naive":
 		var cfg NaiveConfig
@@ -254,8 +284,6 @@ func ClashProxy(protocol, configJSON, address string, port int, sni, name string
 		if cfg.Domain == "" {
 			return nil, fmt.Errorf("Naive 节点缺少域名，无法生成 Clash 代理")
 		}
-		// mihomo 没有 naive 类型；Naive 线上就是 TLS 之上的 HTTP
-		// 代理，按 http + tls 写。
 		p := base("http")
 		p["server"] = cfg.Domain
 		p["username"] = cfg.Username
@@ -320,9 +348,7 @@ func ClashProxy(protocol, configJSON, address string, port int, sni, name string
 	return nil, fmt.Errorf("不支持的协议：%s", protocol)
 }
 
-// ClashConfig：订阅用的完整 mihomo YAML 文档（map 形式，
-// 调用方用 yaml.Marshal 输出）。proxies 为 ClashProxy 的产出。
-// 选单与自动选择都指向全部节点；内网段直连，其余走选单。
+// ClashConfig：订阅用的完整 mihomo YAML 文档（map 形式，调用方用 yaml.Marshal 输出）。
 func ClashConfig(proxies []map[string]interface{}) map[string]interface{} {
 	var names []string
 	for _, p := range proxies {
